@@ -4,13 +4,13 @@
 <title>SHAPE BURST — Geometry Lab</title>
 <style>
 *{box-sizing:border-box}
-html,body{margin:0;width:100%;max-width:100vw;height:100%;background:#0a0e1a;overflow:hidden;overflow-x:hidden;overscroll-behavior:none;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
-#wrap{position:fixed;inset:0;width:100vw;max-width:100vw;height:100dvh;display:flex;align-items:center;justify-content:center;overflow:hidden;overflow-x:hidden;background:radial-gradient(120% 120% at 50% 0%,#16203d 0%,#0a0e1a 60%)}
+html,body{margin:0;width:100%;max-width:100vw;height:100%;background:#101522;overflow:hidden;overflow-x:hidden;overscroll-behavior:none;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+#wrap{position:fixed;inset:0;width:100vw;max-width:100vw;height:100dvh;display:flex;align-items:center;justify-content:center;overflow:hidden;overflow-x:hidden;background:radial-gradient(120% 120% at 50% 0%,#1b2745 0%,#101522 62%)}
 canvas{display:block;max-width:100vw;max-height:100dvh;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.55),0 0 0 1px rgba(120,160,255,.18);cursor:pointer}
 #selbar{position:fixed;left:50%;transform:translateX(-50%);bottom:6px;display:flex;gap:8px;z-index:5;width:min(100vw,440px);max-width:100vw;padding:0 8px}
-#selbar button{flex:1 1 0;min-width:48px;min-height:48px;height:48px;border-radius:12px;background:rgba(10,14,26,.92);color:#fff;font-weight:800;font-size:16px;touch-action:manipulation}
+#selbar button{flex:1 1 0;min-width:48px;min-height:48px;height:48px;border-radius:12px;background:rgba(16,21,34,.92);color:#fff;font-weight:800;font-size:16px;touch-action:manipulation}
 #topbar{position:fixed;top:6px;right:6px;display:flex;gap:8px;z-index:6;max-width:100vw}
-#topbar button{min-width:48px;min-height:48px;width:48px;height:48px;border-radius:12px;border:2px solid #8fa3c8;background:rgba(10,14,26,.92);color:#fff;font-weight:800;font-size:18px;touch-action:manipulation}
+#topbar button{min-width:48px;min-height:48px;width:48px;height:48px;border-radius:12px;border:2px solid #8fa3c8;background:rgba(16,21,34,.92);color:#fff;font-weight:800;font-size:18px;touch-action:manipulation}
 </style></head><body><div id="wrap"><canvas id="c"></canvas></div>
 <div id="topbar" style="display:none">
 <button data-act="pause" aria-label="Pause">⏸</button>
@@ -717,8 +717,23 @@ function drawShape(type,x,y,r,rot,alpha,line){const c=TYPES[type].color;ctx.save
  ctx.shadowBlur=0;shapePath(type,x,y,r*.55,rot+.5);ctx.globalAlpha*=.75;ctx.lineWidth=1.6;ctx.stroke();ctx.restore()}
 function text(s,x,y,size,color,align,weight){ctx.fillStyle=color||'#fff';ctx.font=(weight||800)+' '+size+'px system-ui,sans-serif';
  ctx.textAlign=align||'center';ctx.textBaseline='middle';ctx.fillText(s,x,y)}
+/* Fit text into its own column: shrink then ellipsize, never spill into neighbours. */
+function textW(s,size,weight){ctx.font=(weight||700)+' '+size+'px system-ui,sans-serif';
+ return ctx.measureText?ctx.measureText(s).width:s.length*size*.55}
+function fitText(s,x,y,maxW,size,color,align,weight){let fs=size;
+ while(fs>11&&textW(s,fs,weight)>maxW)fs-=.5;
+ let out=s;while(out.length>4&&textW(out,fs,weight)>maxW)out=out.slice(0,-2);
+ if(out!==s)out=out.replace(/\s+$/,'')+'…';
+ text(out,x,y,fs,color,align,weight);return fs}
+function wrap2(s,maxW,size,weight){
+ if(textW(s,size,weight)<=maxW)return[s];
+ const words=s.split(' ');let a='';
+ while(words.length&&textW(a+(a?' ':'')+words[0],size,weight)<=maxW)a+=(a?' ':'')+words.shift();
+ return[a,words.join(' ')]}
+function colBox(x,y,w,h){ctx.save();ctx.fillStyle='rgba(16,21,34,.88)';ctx.strokeStyle='rgba(120,160,255,.22)';ctx.lineWidth=1;
+ ctx.beginPath();ctx.roundRect(x,y,w,h,9);ctx.fill();ctx.stroke();ctx.restore()}
 function button(x,y,w,h,label,sub,color){ctx.save();ctx.shadowColor=color;ctx.shadowBlur=16;
- ctx.fillStyle='rgba(18,26,48,.92)';ctx.strokeStyle=color;ctx.lineWidth=2.5;
+ ctx.fillStyle='rgba(30,41,70,.95)';ctx.strokeStyle=color;ctx.lineWidth=2.5;
  ctx.beginPath();ctx.roundRect(x-w/2,y-h/2,w,h,14);ctx.fill();ctx.stroke();ctx.restore();
  text(label,x,y-(sub?11:0),24,'#fff');if(sub)text(sub,x,y+19,14,'#aebadb','center',600);
  return{x:x-w/2,y:y-h/2,w,h}}
@@ -738,18 +753,24 @@ function draw(){ctx.setTransform(DPR*SX(),0,0,DPR*SY(),0,0);
  ctx.restore();
  if(G.flash>0){ctx.fillStyle='rgba(255,255,255,'+(G.flash*.7)+')';ctx.fillRect(0,0,960,600)}}
 function drawTitle(){const types=['circle','square','triangle','hex'];
- types.forEach((ty,i)=>{const x=300+i*120,y=150+Math.sin(G.t*2+i)*12;drawShape(ty,x,y,34,G.t*(i%2?-.8:.8));
-  text(TYPES[ty].label,x,y+58,14,TYPES[ty].color)});
- text('SHAPE BURST',480,252,68,'#fff');text('GEOMETRY LAB · tap shapes · chain the burst · shape up!',480,298,19,'#aebadb','center',600);
+ types.forEach((ty,i)=>{const x=300+i*120,y=104+Math.sin(G.t*2+i)*10;drawShape(ty,x,y,32,G.t*(i%2?-.8:.8));
+  text(TYPES[ty].label,x,y+54,14,TYPES[ty].color)});
+ text('SHAPE BURST',480,206,64,'#fff');text('GEOMETRY LAB · tap shapes · chain the burst · shape up!',480,246,19,'#aebadb','center',600);
  const db=dailyBoard();
- buttons.push({...button(480,356,300,60,'▶  PLAY','12 levels · 3 bosses','#29D9FF'),act:'play'});
- buttons.push({...button(480,428,340,56,'📅 DAILY SEED '+db.seed,db.attemptsLeft+'/3 scored left · best '+db.best,'#A77BFF'),act:'daily'});
- buttons.push({...button(480,492,340,48,'🏆 LOCAL DAILY BOARD','this device only · not global','#FFB43B'),act:'board'});
- text('Score/level 10000 = clear 4000 + time 2500 + chain 2000 + weakness 1500 · S ≥ 9000',480,540,15,'#FFE600','center',700);
- text('Pick a shape (1-4) · Best '+G.best+' · 🏅 '+G.achievements.length+'/12 · v'+GAME_VERSION+' · 🔊 '+Math.round(G.volume*100)+'% (+/-)'+(G.muted?' 🔇 M':' M'),480,566,14,'#71809f','center',600);
- buttons.push({x:864,y:524,w:84,h:48,act:'volume'});text('🔊 '+Math.round(G.volume*100)+'%',906,548,15,'#fff');
- buttons.push({x:18,y:524,w:196,h:48,act:'particles'});
- text('✨ PARTICLES '+(G.particlesEnabled?'ON':'OFF')+' (F)',116,548,15,G.particlesEnabled?'#fff':'#71809f')}
+ buttons.push({...button(480,296,300,58,'▶  PLAY','12 levels · 3 bosses','#29D9FF'),act:'play'});
+ /* scoring note: its own line directly under PLAY, nothing else on this row */
+ fitText('Score/level 10000 = clear 4000 + time 2500 + chain 2000 + weakness 1500 · S ≥ 9000',480,344,760,15,'#FFE600','center',700);
+ buttons.push({...button(480,388,340,54,'📅 DAILY SEED '+db.seed,db.attemptsLeft+'/3 scored left · best '+db.best,'#A77BFF'),act:'daily'});
+ buttons.push({...button(480,452,340,56,'🏆 LOCAL DAILY BOARD','this device only · not global','#FFB43B'),act:'board'});
+ /* bottom controls row: particles left, volume right, centre kept empty */
+ buttons.push({x:18,y:500,w:220,h:46,act:'particles'});
+ colBox(18,500,220,46);
+ text('✨ PARTICLES '+(G.particlesEnabled?'ON':'OFF')+' (F)',128,523,15,G.particlesEnabled?'#fff':'#71809f');
+ buttons.push({x:822,y:500,w:120,h:46,act:'volume'});
+ colBox(822,500,120,46);
+ text('🔊 '+Math.round(G.volume*100)+'%',882,523,15,'#fff');
+ /* version / best: final line, alone */
+ fitText('Pick a shape (1-4) · Best '+G.best+' · 🏅 '+G.achievements.length+'/12 · v'+GAME_VERSION+(G.muted?' · 🔇 M':' · M mute'),480,574,700,14,'#71809f','center',600)}
 function drawBoard(){panel();const db=dailyBoard();
  text('🏆 LOCAL DAILY BOARD',480,92,42,'#FFE600');
  text('本地榜 · 仅本机/浏览器 · 非全球排行榜 (local only, not global)',480,134,17,'#FFB43B','center',700);
@@ -766,31 +787,39 @@ function drawArena(){const L=G.curLevel||LEVELS[G.level];
  ctx.save();ctx.strokeStyle='rgba(120,160,255,.05)';ctx.lineWidth=2;
  [110,180,250].forEach((r,i)=>{ctx.beginPath();ctx.arc(480,330,r,G.t*(i%2?-.05:.05),G.t*(i%2?-.05:.05)+4.2);ctx.stroke()});ctx.restore();
  /* HUD */
- ctx.fillStyle='rgba(10,14,26,.88)';ctx.fillRect(0,0,960,54);
+ ctx.fillStyle='rgba(16,21,34,.9)';ctx.fillRect(0,0,960,54);
  text('LV '+(G.level+1)+'  '+L.name,18,27,19,'#fff','left');
  text('SCORE '+G.score,480,27,21,'#FFE600');
  text('⏱ '+Math.ceil(G.time)+'s',700,27,20,G.time<10?'#FF4F79':'#fff');
  text('TARGETS '+G.targets.length,856,27,17,'#aebadb','right');
   buttons.push({x:862,y:3,w:48,h:48,act:'pause'});text('⏸',886,27,20,'#fff');
   buttons.push({x:910,y:3,w:48,h:48,act:'mute'});text(G.muted?'🔇':'🔊',934,27,18,'#fff');
- if(G.chain>1)text('CHAIN ×'+G.chain,480,82,30,'#fff');
- if(G.msgT>0)text(G.msg,480,516,16,'#dbe6ff');
- /* AI director rule strip + energy + selector */
- text('🤖 AI: '+G.aiRules.map(r=>r.name).join(' + '),18,72,13,'#A77BFF','left',700);
- text('⭐ '+L.rule.name+': '+L.rule.desc,18,516,13,'#FFE600','left',700);
- ctx.fillStyle='rgba(255,255,255,.14)';ctx.fillRect(18,84,150,8);
- ctx.fillStyle=G.energy<30?'#FF4F79':'#29D9FF';ctx.fillRect(18,84,150*G.energy/100,8);
- text('ENERGY',18,104,11,'#8fa3c8','left',700);
+ if(G.chain>1)text('CHAIN ×'+G.chain,480,G.msgT>0?122:86,30,'#fff');
+ /* transient top banner: level rule + AI status (incl. boss specials) */
+ if(G.msgT>0&&G.state==='play'){colBox(190,62,580,34);
+  fitText(G.msg,480,79,556,15,'#dbe6ff','center',700)}
+ /* energy, top-left, clear of the banner */
+ ctx.fillStyle='rgba(255,255,255,.14)';ctx.fillRect(18,70,150,9);
+ ctx.fillStyle=G.energy<30?'#FF4F79':'#29D9FF';ctx.fillRect(18,70,150*G.energy/100,9);
+ text('ENERGY',18,94,12,'#8fa3c8','left',700);
+ /* bottom info strip: three independent columns, text never crosses columns */
+ if(G.state==='play'){colBox(12,490,300,40);colBox(324,490,312,40);colBox(648,490,300,40);
+ fitText('⭐ '+L.rule.name,24,502,276,14,'#FFE600','left',800);
+ fitText(L.rule.desc,24,520,276,12.5,'#d8c98a','left',600);
+ const tipLines=wrap2('💡 '+L.tip,288,13,600);
+ if(tipLines.length<2)fitText(tipLines[0],480,510,288,13.5,'#dbe6ff','center',600);
+ else{tipLines.forEach((ln,i)=>fitText(ln,480,502+i*17,288,13,'#dbe6ff','center',600))}
+ fitText(G.comboCool>0?'combo CD '+G.comboCool.toFixed(1)+'s':'combo READY (2 shapes <2.5s)',936,502,276,13.5,G.comboCool>0?'#71809f':'#FFE600','right',700);
+ fitText('🤖 AI: '+G.aiRules.map(r=>r.name).join(' + '),936,520,276,12.5,'#A77BFF','right',700)}
  if(L.boss)text('❤'.repeat(Math.max(0,G.lives)),942,72,17,'#FF4F79','right');
- ctx.fillStyle='rgba(10,14,26,.92)';ctx.fillRect(0,534,960,66);
- text('ATTACK SHAPE (1-4):',18,567,14,'#8fa3c8','left',700);
+ ctx.fillStyle='rgba(16,21,34,.94)';ctx.fillRect(0,534,960,66);
+ text('ATTACK SHAPE (1-4):',18,567,15,'#8fa3c8','left',700);
  if(innerWidth>=760)['circle','square','triangle','hex'].forEach((ty,i)=>{const x=250+i*150,sel=G.sel===ty;
   if(sel){ctx.save();ctx.strokeStyle=TYPES[ty].color;ctx.lineWidth=3;ctx.shadowColor=TYPES[ty].color;ctx.shadowBlur=14;
    ctx.beginPath();ctx.roundRect(x-62,540,124,54,12);ctx.stroke();ctx.restore()}
   drawShape(ty,x-34,567,15,G.t,sel?1:.55,2.5);
-  text(TYPES[ty].label,x+18,558,14,sel?'#fff':'#8fa3c8');text('beats '+BEATS[ty],x+18,578,11,TYPES[ty].color,'center',600);
+  text(TYPES[ty].label,x+18,557,15,sel?'#fff':'#8fa3c8');text('beats '+BEATS[ty],x+18,579,12.5,TYPES[ty].color,'center',600);
   buttons.push({x:x-62,y:540,w:124,h:54,act:'sel_'+ty})});
- text(G.comboCool>0?'combo CD '+G.comboCool.toFixed(1)+'s':'combo READY (2 shapes <2.5s)',942,516,12,G.comboCool>0?'#71809f':'#FFE600','right',600);
  /* charge ring */
  if(G.charge){const p=chargePower();ctx.save();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.setLineDash([8,7]);
   ctx.beginPath();ctx.arc(G.charge.x,G.charge.y,G.mods.radius*(.75+.55*p),0,6.283);ctx.stroke();ctx.restore();
@@ -822,8 +851,8 @@ function drawArena(){const L=G.curLevel||LEVELS[G.level];
  for(const f of G.floats){ctx.save();ctx.globalAlpha=clamp(f.life,0,1);text(f.text,f.x,f.y,f.size,f.color);ctx.restore()}
  if(G.level===0&&G.kills===0&&G.state==='play'){const t=G.targets[0];
   if(t)text('👆 TAP!',t.x,t.y-t.r-42+Math.sin(G.t*5)*5,26,'#FFE600')}}
-function panel(){ctx.fillStyle='rgba(6,9,18,.72)';ctx.fillRect(0,0,960,600)}
-function drawUpgrade(){panel();const bd=G.levelBreakdown;
+function panel(a){ctx.fillStyle='rgba(16,21,34,'+(a==null?.72:a)+')';ctx.fillRect(0,0,960,600)}
+function drawUpgrade(){panel(.58);const bd=G.levelBreakdown;
  text('LEVEL CLEAR!  RANK '+G.rank+'  ·  '+G.levelScore+' / 10000',480,96,42,'#FFE600');
  if(bd)text('Clear '+bd.parts.clear+' + Time '+bd.parts.time+' + Chain ×'+bd.maxChain+' → '+bd.parts.chain+' + Weakness '+Math.round(bd.weakRate*100)+'% → '+bd.parts.weak+'   (S ≥ 9000)',480,138,17,'#dbe6ff','center',600);
  text('Total score '+G.score+' · Build: CHAIN '+G.build.chain+' / PIERCE '+G.build.pierce+' / BREAK '+G.build.break,480,168,16,'#aebadb','center',600);
