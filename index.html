@@ -358,7 +358,22 @@ loadSave();
 function loadAchievements(){if(!SAVE)loadSave();return[...SAVE.achievements]} /* newGame already reloaded; avoid clobbering SAVE_RECOVERY */
 /* Unified notice queue: one visible notice per zone, rest queue in order.
    banner = top-centre (level rule / AI / tutorials); achieve = top-right box,
-   clear of the centred CHAIN counter. G.msg/G.msgT mirror the banner. */
+   clear of the centred CHAIN counter. Achievements never spawn a central
+   floating label: the top-right box is their only transient display.
+   G.msg/G.msgT mirror the banner. */
+const NOTICE_LAYOUT={banner:{x:190,y:62,w:580,h:34},achieve:{x:648,y:104,w:300,h:36},
+ chain:{x:360,w:240,h:44}};
+function chainNoticeY(){return G.msgT>0?122:86}
+function noticeLayout(){const y=chainNoticeY();return{banner:{...NOTICE_LAYOUT.banner},
+ achieve:{...NOTICE_LAYOUT.achieve},chain:{x:NOTICE_LAYOUT.chain.x,y:y-NOTICE_LAYOUT.chain.h/2,
+ w:NOTICE_LAYOUT.chain.w,h:NOTICE_LAYOUT.chain.h,cy:y}}}
+function rectsOverlap(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y}
+function floatHitsNotice(f){if(!G||G.state!=='play')return false;const L=noticeLayout();
+ const w=Math.max(24,String(f.text).length*(f.size||16)*.62),h=(f.size||16)*1.25;
+ const r={x:f.x-w/2,y:f.y-h/2,w,h};
+ return !!((G.msgT>0&&rectsOverlap(r,L.banner))||
+  (G.chain>1&&rectsOverlap(r,L.chain))||
+  (G.notices&&G.notices.achieve.cur&&rectsOverlap(r,L.achieve)))}
 function noticeZones(){if(!G.notices)G.notices={banner:{cur:null,q:[]},achieve:{cur:null,q:[]}};return G.notices}
 function syncMsg(){const b=G.notices&&G.notices.banner.cur;G.msg=b?b.text:'';G.msgT=b?b.t:0}
 function notify(zone,text,dur){const z=noticeZones()[zone];if(!z)return null;
@@ -585,7 +600,8 @@ function spawnParts(x,y,color,n){if(!G.particlesEnabled){G.particleStats.suppres
   spawned++;G.particleStats.spawned++}
  G.particleStats.peak=Math.max(G.particleStats.peak,G.parts.filter(q=>q.life>0).length);
  return spawned}
-function addFloat(x,y,text,color,size){G.floats.push({x,y,text,color,size,life:1})}
+function addFloat(x,y,text,color,size){if(/ACHIEVEMENT/i.test(String(text)))return; /* achievements: top-right box only, never a central float */
+ G.floats.push({x,y,text,color,size,life:1})}
 function fail(reason){playSfx('bossHit',0);G.state='over';G.failReason=reason;G.failCount++;saveBest();
  const ls=G.levelStats||{shapeUse:{...G.shapeUse},damageByShape:{...G.damageByShape},combos:0};
  G.failStats={level:G.level+1,shapeUse:{...ls.shapeUse},damageByShape:{...ls.damageByShape},
@@ -834,9 +850,11 @@ function drawArena(){const L=G.curLevel||LEVELS[G.level];
    ctx.arc(s.x,s.y,s.r+6,G.t*5,G.t*5+6.283);ctx.stroke();ctx.restore()}}
  for(const p of G.parts){if(p.life<=0)continue;ctx.save();ctx.globalAlpha=clamp(p.life*2,0,1);ctx.fillStyle=p.color;
   ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.283);ctx.fill();ctx.restore()}
- for(const f of G.floats){ctx.save();ctx.globalAlpha=clamp(f.life,0,1);text(f.text,f.x,f.y,f.size,f.color);ctx.restore()}
+ for(const f of G.floats){if(floatHitsNotice(f))continue; /* damage/combo floats never enter banner/CHAIN/achievement zones */
+  ctx.save();ctx.globalAlpha=clamp(f.life,0,1);text(f.text,f.x,f.y,f.size,f.color);ctx.restore()}
  if(G.level===0&&G.kills===0&&G.state==='play'){const t=G.targets[0];
-  if(t)text('👆 TAP!',t.x,t.y-t.r-42+Math.sin(G.t*5)*5,26,'#FFE600')}
+  if(t){const tap={x:t.x,y:t.y-t.r-42+Math.sin(G.t*5)*5,text:'👆 TAP!',size:26};
+   if(!floatHitsNotice(tap))text(tap.text,tap.x,tap.y,tap.size,'#FFE600')}}
  drawHUDLayer(L)}
 function drawHUDLayer(L){
  ctx.fillStyle='rgba(16,21,34,.9)';ctx.fillRect(0,0,960,54);
@@ -846,12 +864,16 @@ function drawHUDLayer(L){
  text('TARGETS '+G.targets.length,856,27,17,'#aebadb','right');
   buttons.push({x:862,y:3,w:48,h:48,act:'pause'});text('⏸',886,27,20,'#fff');
   buttons.push({x:910,y:3,w:48,h:48,act:'mute'});text(G.muted?'🔇':'🔊',934,27,18,'#fff');
- if(G.chain>1)text('CHAIN ×'+G.chain,480,G.msgT>0?122:86,30,'#fff');
+ const NL=noticeLayout();
+ if(G.chain>1&&G.state==='play'){ctx.save();ctx.fillStyle='rgba(16,21,34,.97)';
+  ctx.strokeStyle='rgba(160,190,255,.38)';ctx.lineWidth=1.5;ctx.beginPath();
+  ctx.roundRect(NL.chain.x,NL.chain.y,NL.chain.w,NL.chain.h,12);ctx.fill();ctx.stroke();ctx.restore();
+  text('CHAIN ×'+G.chain,480,NL.chain.cy,30,'#fff')}
  /* transient top banner: level rule + AI status (incl. boss specials) */
- if(G.msgT>0&&G.state==='play'){colBox(190,62,580,34);
+ if(G.msgT>0&&G.state==='play'){colBox(NL.banner.x,NL.banner.y,NL.banner.w,NL.banner.h);
   fitText(G.msg,480,79,556,15,'#dbe6ff','center',700)}
  const ach=G.notices&&G.notices.achieve.cur;
- if(ach&&G.state==='play'){colBox(648,104,300,36);
+ if(ach&&G.state==='play'){colBox(NL.achieve.x,NL.achieve.y,NL.achieve.w,NL.achieve.h);
   fitText(ach.text,798,122,276,14,'#FFE600','center',800)}
  /* energy, top-left, clear of the banner */
  ctx.fillStyle='rgba(255,255,255,.14)';ctx.fillRect(18,70,150,9);
@@ -979,7 +1001,7 @@ function frame(now){const dt=clamp((now-last)/1000,0,.033);last=now;if(!(typeof 
 requestAnimationFrame(frame);
 /* QA hooks + screenshot modes */
 window.__SB={get G(){return G},get W(){return W},get H(){return H},resize,GAME_VERSION,DAILY_MAX_ATTEMPTS,
- notify,updateNotices,dailyDateKey,dailySeedFor,dailyBoardKey,dailyBoard,submitDailyScore,recordDailyWin,doAct,newGame,update,AI_RULES,AI_MODULE_CONFLICTS,validateAiCombo,composeAiModules,PARTICLE_POOL_MAX,spawnParts,setParticles,particleStats,SFX_EVENTS,playSfx,
+ notify,updateNotices,noticeLayout,floatHitsNotice,addFloat,dailyDateKey,dailySeedFor,dailyBoardKey,dailyBoard,submitDailyScore,recordDailyWin,doAct,newGame,update,AI_RULES,AI_MODULE_CONFLICTS,validateAiCombo,composeAiModules,PARTICLE_POOL_MAX,spawnParts,setParticles,particleStats,SFX_EVENTS,playSfx,
  startRun,startLevel,burst,applyUpgrade,replayAi,directorLevelConfig,aiFingerprint,pauseGame,resumeGame,handleVisibility,loadSave,saveGame,migrateSave,validateSave,defaultSave,SAVE_KEY,SAVE_BACKUP_KEY,SAVE_TMP_KEY,SAVE_SCHEMA,get SAVE(){return SAVE},get SAVE_RECOVERY(){return SAVE_RECOVERY},setMuted,LEVELS,UPGRADES,SCHOOLS,SCORE_RULES,scoreLevel,WEAK,BEATS,COUNTER,COMBOS,CHALLENGE_TEMPLATES,ACHIEVEMENTS,retryLevel,fail,setVolume,makeShareCard,shareCardText,unlockAch,select:t=>{G.selCool=0;return selectShape(t)},directorEvaluate,
  state:()=>({state:G.state,level:G.level,score:G.score,targets:G.targets.length,shards:G.shards.length,
   chain:G.chain,maxChain:G.maxChain,time:G.time,kills:G.kills,fusions:G.fusions,rank:G.rank,sel:G.sel,energy:G.energy,lives:G.lives,ai:G.aiRules.map(r=>r.id),directorLog:G.directorLog,directorNext:G.directorNext,comboCool:G.comboCool,stats:{...G.stats},build:{...G.build},upgradesTaken:[...G.upgradesTaken],levelBreakdown:G.levelBreakdown,scoreParts:{...G.scoreParts},offers:G.offers.map(u=>({id:u.id,school:u.school})),rule:G.curLevel?G.curLevel.rule.id:null,
