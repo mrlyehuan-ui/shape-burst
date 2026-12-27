@@ -3,21 +3,39 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>SHAPE BURST — Geometry Lab</title>
 <style>
-html,body{margin:0;height:100%;background:#0a0e1a;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
-#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 120% at 50% 0%,#16203d 0%,#0a0e1a 60%)}
-canvas{display:block;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.55),0 0 0 1px rgba(120,160,255,.18);cursor:pointer}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;max-width:100vw;height:100%;background:#0a0e1a;overflow:hidden;overflow-x:hidden;overscroll-behavior:none;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+#wrap{position:fixed;inset:0;width:100vw;max-width:100vw;height:100dvh;display:flex;align-items:center;justify-content:center;overflow:hidden;overflow-x:hidden;background:radial-gradient(120% 120% at 50% 0%,#16203d 0%,#0a0e1a 60%)}
+canvas{display:block;max-width:100vw;max-height:100dvh;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.55),0 0 0 1px rgba(120,160,255,.18);cursor:pointer}
+#selbar{position:fixed;left:50%;transform:translateX(-50%);bottom:6px;display:flex;gap:8px;z-index:5;width:min(100vw,440px);max-width:100vw;padding:0 8px}
+#selbar button{flex:1 1 0;min-width:48px;min-height:48px;height:48px;border-radius:12px;background:rgba(10,14,26,.92);color:#fff;font-weight:800;font-size:16px;touch-action:manipulation}
+#topbar{position:fixed;top:6px;right:6px;display:flex;gap:8px;z-index:6;max-width:100vw}
+#topbar button{min-width:48px;min-height:48px;width:48px;height:48px;border-radius:12px;border:2px solid #8fa3c8;background:rgba(10,14,26,.92);color:#fff;font-weight:800;font-size:18px;touch-action:manipulation}
 </style></head><body><div id="wrap"><canvas id="c"></canvas></div>
+<div id="topbar" style="display:none">
+<button data-act="pause" aria-label="Pause">⏸</button>
+<button data-act="mute" aria-label="Mute">🔊</button></div>
+<div id="selbar" style="display:none">
+<button data-shape="circle" style="border:2px solid #29D9FF">● 1</button>
+<button data-shape="square" style="border:2px solid #FFB43B">■ 2</button>
+<button data-shape="triangle" style="border:2px solid #FF4F79">▲ 3</button>
+<button data-shape="hex" style="border:2px solid #A77BFF">⬡ 4</button></div>
 <script>
 'use strict';
 /* SHAPE BURST — Geometry Lab (itch Jam6, SHAPE UP)
    Spec V1.0: tap/hold burst, radius 90, chain interval .35s, max 4 layers,
    decay 100/80/60/40. Circle 6/10 bounce, Square 4/16 armor-break,
    Triangle 3/22 pierce, Hex 8/8 chain. 12 levels, bosses 7/10/12 HP 500/750/1200.
-   Timer 60s / boss 120s, rank C/B/A/S. Daily seed. Zero external assets. */
+   Timer 60s / boss 120s. GPT P1: 12 upgrades in 3 schools (chain/pierce/break x4,
+   one offer per school), a fixed special rule per level, transparent scoring:
+   per level 10000 = clear 4000 + time 2500 + chain 2000 + weakness 1500, S>=9000. */
+const GAME_VERSION='1.4.0';
 const cv=document.getElementById('c'),ctx=cv.getContext('2d');
 let W=960,H=600,DPR=1;
-function resize(){const a=Math.min(innerWidth/960,innerHeight/600);W=Math.max(320,Math.floor(960*a));H=Math.max(200,Math.floor(600*a));
- DPR=Math.min(2,devicePixelRatio||1);cv.width=W*DPR;cv.height=H*DPR;cv.style.width=W+'px';cv.style.height=H+'px';}
+function resize(){const vw=Math.max(1,innerWidth||960),vh=Math.max(1,innerHeight||600);
+ const a=Math.min(vw/960,vh/600);W=Math.max(1,Math.floor(960*a));H=Math.max(1,Math.floor(600*a));
+ DPR=Math.min(2,devicePixelRatio||1);cv.width=W*DPR;cv.height=H*DPR;cv.style.width=W+'px';cv.style.height=H+'px';
+ return{w:W,h:H,vw,vh}}
 addEventListener('resize',resize);resize();
 const SX=()=>W/960, SY=()=>H/600;
 /* seeded RNG */
@@ -31,153 +49,661 @@ const TYPES={
  triangle:{color:'#FF4F79',split:3,dmg:22,label:'PIERCE',sides:3,wave:'sawtooth'},
  hex:{color:'#A77BFF',split:8,dmg:8,label:'CHAIN',sides:6,wave:'square'}};
 const DECAY=[1,.8,.6,.4];
+/* Counter cycle: attacker -> prey it beats. Weakness icon shown over each target. */
+const BEATS={circle:'triangle',triangle:'square',square:'hex',hex:'circle'}; /* weakness (x1.5) cycle */
+const WEAK={};for(const k in BEATS)WEAK[BEATS[k]]=k;
+/* GPT V1.1 counter table: COUNTER[attacker][target], non-cyclic x0.75 cells included */
+const COUNTER={
+ circle:{circle:1,square:1,triangle:1.5,hex:.75},
+ square:{circle:.75,square:1,triangle:1,hex:1.5},
+ triangle:{circle:1,square:1.5,triangle:1,hex:.75},
+ hex:{circle:1.5,square:.75,triangle:1,hex:1}};
+const COMBOS={'circle+triangle':{name:'ROTOR PIERCE',desc:'spinning pierce'},'hex+square':{name:'AEGIS REBOUND',desc:'shield bounce'},
+ 'hex+triangle':{name:'SPLIT BLAST',desc:'splits on hit'},'circle+square':{name:'HEAVY BOUNCE',desc:'crushing bounce'}};
+const comboKey=(a,b)=>[a,b].sort().join('+');
+/* AI Director: local rule engine composes a visible rule set per level from the seed.
+   No external API; the generated combo is shown to the player and really applied. */
+const AI_RULES=[
+ {id:'lowgrav',name:'LOW-GRAV DRIFT',desc:'shards fly farther',power:1,apply:L=>L.grav=.3},
+ {id:'wind',name:'CROSSWIND',desc:'wind bends every shard',power:1,apply:L=>L.wind=(L.wind||0)+55},
+ {id:'hexheavy',name:'HEX SWARM',desc:'more hexagons, longer chains',power:1,bossOk:false,apply:L=>L.types=[...L.types,'hex','hex']},
+ {id:'armored',name:'ARMORED FIELD',desc:'squares gain armor',power:2,bossOk:false,apply:L=>L.armor=(L.armor||0)+8},
+ {id:'chainbonus',name:'CHAIN BONUS',desc:'wider burst radius',power:0,apply:(L,G)=>{G.aiRadius=16}},
+ {id:'swift',name:'SWIFT TARGETS',desc:'targets move faster, +15s',power:2,apply:(L,G)=>{G.aiSpeed=1.45;G.aiTime=15}},
+ {id:'dense',name:'DENSE CLUSTER',desc:'+2 targets, +15s',power:2,bossOk:false,apply:(L,G)=>{if(!L.boss)L.n+=2;G.aiTime=15}},
+ {id:'fragile',name:'FRAGILE CORES',desc:'targets -20% HP',power:-1,apply:L=>L.hp*=.8}];
+/* GPT V1.4: AI dual-module combos are validated before use. A legal pair is
+   distinct, total power <=3, has no conflicting/contradictory modules, only
+   uses modules that really affect the level (no dense/armored/hex-swarm on
+   boss levels), and stays inside hard effect bounds. */
+const AI_MODULE_MAX_POWER=3;
+const AI_MODULE_CONFLICTS=[['swift','dense'],['armored','fragile'],['hexheavy','dense']];
+function validateAiCombo(modules,levelIndex,opts){opts=opts||{};
+ const ids=(modules||[]).map(m=>typeof m==='string'?m:m&&m.id);
+ const rules=ids.map(id=>AI_RULES.find(r=>r.id===id));
+ const boss=!!(LEVELS[levelIndex]&&LEVELS[levelIndex].boss),reasons=[];
+ if(opts.requireDual&&ids.length!==2)reasons.push('dual module combo requires exactly 2 modules');
+ if(ids.length<1||ids.length>2)reasons.push('module count must be 1..2');
+ if(new Set(ids).size!==ids.length)reasons.push('duplicate module');
+ if(rules.some(r=>!r))reasons.push('unknown module');
+ const known=rules.filter(Boolean),power=known.reduce((a,r)=>a+r.power,0);
+ if(power>AI_MODULE_MAX_POWER)reasons.push('total power '+power+' > '+AI_MODULE_MAX_POWER);
+ for(const [a,b] of AI_MODULE_CONFLICTS)if(ids.includes(a)&&ids.includes(b))reasons.push('conflict '+a+'+'+b);
+ if(boss)for(const r of known)if(r.bossOk===false)reasons.push(r.id+' has no boss-level effect');
+ const bounds={speedMul:ids.includes('swift')?1.45:1,hpMul:ids.includes('fragile')?.8:1,
+  armorAdd:ids.includes('armored')?8:0,extraTargets:ids.includes('dense')?2:0,
+  radiusAdd:ids.includes('chainbonus')?16:0,extraTime:(ids.includes('swift')||ids.includes('dense'))?15:0};
+ if(bounds.speedMul>1.45||bounds.hpMul<.8||bounds.armorAdd>8||bounds.extraTargets>2||bounds.radiusAdd>16)
+  reasons.push('effect bound exceeded');
+ return{legal:reasons.length===0,reasons,ids,power,boss,bounds}}
+function composeAiModules(seed,levelIndex,count){count=count==null?(levelIndex<2?1:2):count;
+ const local=mulberry(((seed^Math.imul(levelIndex+1,2246822519))>>>0)||1);
+ const pool=AI_RULES.filter(r=>validateAiCombo([r],levelIndex).legal);
+ for(let attempt=0;attempt<64;attempt++){const bag=[...pool],chosen=[];
+  while(chosen.length<count&&bag.length)chosen.push(bag.splice(Math.floor(local()*bag.length),1)[0]);
+  if(validateAiCombo(chosen,levelIndex,{requireDual:count===2}).legal)return chosen}
+ const fallback=count===2?['chainbonus','fragile']:['chainbonus'];
+ return fallback.map(id=>AI_RULES.find(r=>r.id===id))}
+/* GPT P1-4: six challenge templates. One main variable per level, enemy
+   count change <=15%, speed change <=10%, boss HP never secretly changed. */
+const CHALLENGE_TEMPLATES=[
+ {id:'armored',name:'ARMORED FORMATION 装甲阵型',desc:'more armored squares — break them',when:'square use is low'},
+ {id:'dense',name:'DENSE FORMATION 密集阵型',desc:'+15% targets, clustered',when:'chain play is excellent'},
+ {id:'dispersed',name:'DISPERSED FORMATION 分散阵型',desc:'targets spread out — area bursts lose value',when:'area shapes overused'},
+ {id:'swift',name:'SWIFT FORMATION 快速阵型',desc:'targets +10% speed',when:'clearing too easily'},
+ {id:'elite',name:'ELITE FORMATION 精英阵型',desc:'elite share +10pp',when:'performance is stable'},
+ {id:'counter',name:'COUNTER FORMATION 反制阵型',desc:'composition counters your main shape',when:'one shape dominates'}];
+const templateById=id=>CHALLENGE_TEMPLATES.find(t=>t.id===id)||null;
+function directorEvaluate(m){ /* adaptive AI director scoring + template pick, pure + testable */
+ const hitRate=m.bursts?clamp(m.hits/m.bursts,0,1):0, weakRate=(m.weak+m.resist)?m.weak/(m.weak+m.resist):0;
+ const speed=clamp(1-m.timeUsed/(m.boss?120:60),0,1), dodge=clamp(1-m.livesLost/3,0,1);
+ const totalUse=Object.values(m.shapeUse).reduce((a,b)=>a+b,0)||1;
+ const dom=Object.entries(m.shapeUse).sort((a,b)=>b[1]-a[1])[0];
+ const score=Math.round(clamp(hitRate*35+weakRate*25+speed*25+dodge*15,0,100));
+ let decision=score>=80?'elite':score<40?'ease':'steady';
+ if(dom[1]/totalUse>=.75)decision='swap-composition';
+ const squareShare=(m.shapeUse.square||0)/totalUse;
+ const areaShare=((m.shapeUse.hex||0)+(m.shapeUse.square||0))/totalUse;
+ const comboRate=m.bursts?(m.combos||0)/m.bursts:0, maxChain=m.maxChain||0;
+ let template=null,reason='';
+ if(decision==='ease'){reason='score '+score+' <40: ease pressure, enemy count -15%, no template'}
+ else if(dom[1]/totalUse>=.75){template='counter';reason=dom[0]+' share '+Math.round(dom[1]/totalUse*100)+'% >=75%'}
+ else if(squareShare<=.12){template='armored';reason='square share '+Math.round(squareShare*100)+'% <=12%'}
+ else if(maxChain>=30||comboRate>=.3){template='dense';reason='maxChain '+maxChain+' / comboRate '+comboRate.toFixed(2)}
+ else if(areaShare>=.65){template='dispersed';reason='hex+square share '+Math.round(areaShare*100)+'% >=65%'}
+ else if(score>=80){template='swift';reason='score '+score+' >=80, too easy'}
+ else{template='elite';reason='score '+score+' stable'}
+ return{score,decision,template,reason,dominant:dom[0],dominantShare:+(dom[1]/totalUse).toFixed(2),
+  hitRate:+hitRate.toFixed(2),weakRate:+weakRate.toFixed(2),
+  inputs:{bursts:m.bursts,hits:m.hits,weak:m.weak,resist:m.resist,combos:m.combos||0,maxChain,
+   timeUsed:Math.round(m.timeUsed),livesLost:m.livesLost,shapeUse:{...m.shapeUse},
+   squareShare:+squareShare.toFixed(2),areaShare:+areaShare.toFixed(2),comboRate:+comboRate.toFixed(2)}}}
+/* Pure director application: same (level, decision) -> same config, no globals.
+   aiDirect (real play) and replayAi (verification) share this exact code. */
+function directorLevelConfig(i,dn){const L={...LEVELS[i],types:[...(LEVELS[i].types||[])],
+  eliteRate:0,enemyScale:1,cluster:false,dispersed:false};
+ let directorSpeed=1,detail='';
+ if(dn){
+  if(dn.decision==='ease'){L.enemyScale=.85;if(L.n)L.n=Math.max(1,Math.round(L.n*.85));
+   L.guardScale=.85;detail='enemyCount-15%'}
+  else if(dn.template==='armored'){L.armor=(L.armor||0)+8;
+   if(L.types.length)L.types=L.types.map((t,k)=>k%3===1?'square':t);detail='armor+8, every 3rd type->square'}
+  else if(dn.template==='dense'){if(L.n)L.n=Math.ceil(L.n*1.15);L.cluster=true;detail='enemyCount+15%, clustered'}
+  else if(dn.template==='dispersed'){L.dispersed=true;detail='targets spread on a grid'}
+  else if(dn.template==='swift'){directorSpeed=1.10;detail='targetSpeed+10%'}
+  else if(dn.template==='elite'){L.eliteRate=(L.eliteRate||0)+.10;detail='eliteRate+0.10'}
+  else if(dn.template==='counter'&&L.types.length){const counter=BEATS[dn.dominant];
+   L.types=L.types.map((t,k)=>k%3===2?t:counter);detail='composition->'+counter}}
+ const config={n:L.n||null,types:[...(L.types||[])],armor:L.armor||0,eliteRate:L.eliteRate,
+  enemyScale:L.enemyScale,speedMul:directorSpeed,cluster:!!L.cluster,dispersed:!!L.dispersed,
+  bossHp:L.boss?L.hp:null};
+ return{L,directorSpeed,detail,config}}
+function aiFingerprint(o){const str=JSON.stringify(o);let h=2166136261;
+ for(let k=0;k<str.length;k++){h^=str.charCodeAt(k);h=Math.imul(h,16777619)}
+ return ('0000000'+(h>>>0).toString(16)).slice(-8)}
+/* AI reproducibility contract: replayAi(seed, level, metrics) is pure —
+   same inputs always yield the identical modules, decision, config and
+   fingerprint, and aiDirect applies exactly this selection in real play. */
+function replayAi(seed,levelIndex,metrics){const count=levelIndex<2?1:2;
+ const modules=composeAiModules(seed,levelIndex,count);
+ const validation=validateAiCombo(modules,levelIndex,{requireDual:count===2});
+ const director=metrics?directorEvaluate(metrics):null;
+ const dc=directorLevelConfig(levelIndex,director);
+ const out={seed,level:levelIndex+1,modules:modules.map(r=>r.id),validation,
+  director,detail:dc.detail,config:{...dc.config,aiRules:modules.map(r=>r.id),aiCombo:validation}};
+ out.fingerprint=aiFingerprint([out.seed,out.level,out.modules,out.director,out.config]);
+ return out}
+function aiDirect(i){G.aiRadius=0;G.aiSpeed=1;G.aiTime=0;G.directorSpeed=1;G.directorTemplate=null;G.lastDirectorApplied=null;
+ /* module selection comes from the same pure composeAiModules replayAi uses */
+ const chosen=composeAiModules(G.seed,i,i<2?1:2);
+ const dc=directorLevelConfig(i,G.directorNext);const L=dc.L;G.directorSpeed=dc.directorSpeed;
+ for(const r of chosen)r.apply(L,G);
+ G.aiRules=chosen;G.aiCombo=validateAiCombo(chosen,i,{requireDual:chosen.length===2});
+ /* GPT V1.1 director adjustments applied last so they are the final level params:
+    elite = elite-enemy share +10pp, ease = enemy count -15% */
+ const dn=G.directorNext;
+ if(dn){const detail=dc.detail;G.lastDirectorApplied=JSON.parse(JSON.stringify(dn));
+  G.directorTemplate=dn.template?templateById(dn.template):null;
+  const config={...dc.config,aiRules:G.aiRules.map(r=>r.id),aiCombo:G.aiCombo};
+  G.directorLog.push({level:i+1,seed:G.seed,...dn,applied:dn.template||dn.decision,detail,config,
+   eliteRate:L.eliteRate,enemyScale:L.enemyScale,n:L.n||null});
+  if(G.directorLog.length>30)G.directorLog.splice(0,G.directorLog.length-30); /* keep last 30 */
+  G.directorNext=null}
+ return L}
+/* GPT P1-2: one fixed special rule per level, shown in HUD and really applied.
+   Rule mods: speedMul / bounceBonus / armorRegen / chainWindow / fusionMul /
+   energyMul / breakBonus; boss rules describe their boss mechanic. */
 const LEVELS=[
- {name:'First Burst',types:['circle'],n:3,hp:26,tip:'TAP a shape. It BURSTS into shards!'},
- {name:'Bounce Lab',types:['circle','circle','triangle'],n:5,hp:78,tip:'Circles bounce. Triangles pierce!'},
- {name:'Armor Lesson',types:['square','circle','triangle'],n:6,hp:105,armor:8,tip:'Squares are armored. Break them with squares!'},
- {name:'Crossfire',types:['circle','triangle','hex'],n:8,hp:128,tip:'Hexagons chain-split. Start a cascade!'},
- {name:'Fusion Test',types:['circle','square','triangle','hex'],n:9,hp:148,armor:8,tip:'Different shards collide = FUSION!'},
- {name:'Pressure Room',types:['hex','triangle','square','circle'],n:11,hp:172,armor:12,tip:'Hold to charge a bigger burst.'},
- {name:'BOSS: Cube Brute',boss:'square',hp:500,tip:'Armored boss! Feed it square + triangle shards.'},
- {name:'Low Gravity',types:['circle','hex','triangle'],n:11,hp:190,grav:.25,tip:'Low gravity. Shards fly far.'},
- {name:'Crosswind',types:['square','hex','circle','triangle'],n:12,hp:215,armor:12,wind:60,tip:'Crosswind pushes every shard.'},
- {name:'BOSS: Hex Core',boss:'hex',hp:750,tip:'It splits when hurt. Chain it down!'},
- {name:'Meltdown',types:['circle','square','triangle','hex'],n:14,hp:245,armor:16,grav:.7,wind:-50,tip:'Everything at once. Build the chain.'},
- {name:'FINAL: Shape King',boss:'king',hp:1200,tip:'It changes shape. Match its weakness!'}];
+ {name:'First Burst',types:['circle'],n:3,hp:26,tip:'TAP a shape. It BURSTS into shards!',rule:{id:'calm',name:'CALM LAB',desc:'targets drift at 50% speed',speedMul:.5}},
+ {name:'Bounce Lab',types:['circle','circle','triangle'],n:5,hp:78,tip:'Circles bounce. Triangles pierce!',rule:{id:'bouncewalls',name:'BOUNCE WALLS',desc:'circle shards bounce +1 time',bounceBonus:1}},
+ {name:'Armor Lesson',types:['square','circle','triangle'],n:6,hp:105,armor:8,tip:'Squares are armored. Break them with squares!',rule:{id:'regenarmor',name:'REGEN ARMOR',desc:'armor regrows 1.5/s — strip it fast',armorRegen:1.5}},
+ {name:'Crossfire',types:['circle','triangle','hex'],n:8,hp:128,tip:'Hexagons chain-split. Start a cascade!',rule:{id:'chainfield',name:'CHAIN FIELD',desc:'chain window 0.35s -> 0.7s',chainWindow:.7}},
+ {name:'Fusion Test',types:['circle','square','triangle','hex'],n:9,hp:148,armor:8,tip:'Different shards collide = FUSION!',rule:{id:'fusionlab',name:'FUSION LAB',desc:'fusion damage +50%',fusionMul:1.5}},
+ {name:'Pressure Room',types:['hex','triangle','square','circle'],n:11,hp:172,armor:12,tip:'Hold to charge a bigger burst.',rule:{id:'pressure',name:'PRESSURE',desc:'energy regen +50%',energyMul:1.5}},
+ {name:'BOSS: Cube Brute',boss:'square',hp:500,tip:'Armored boss! Triangle beats square — interrupt its warning!',rule:{id:'platebreak',name:'PLATE BREAK',desc:'square hits strip +8 extra armor',breakBonus:8}},
+ {name:'Low Gravity',types:['circle','hex','triangle'],n:11,hp:190,grav:.25,tip:'Low gravity. Shards fly far.',rule:{id:'lowgrav',name:'LOW GRAVITY',desc:'gravity 25% — shards fly far'}},
+ {name:'Crosswind',types:['square','hex','circle','triangle'],n:12,hp:215,armor:12,wind:60,tip:'Crosswind pushes every shard.',rule:{id:'crosswind',name:'CROSSWIND',desc:'wind pushes every shard sideways'}},
+ {name:'BOSS: Hex Core',boss:'hex',hp:750,tip:'It splits when hurt. Chain it down!',rule:{id:'devour',name:'DEVOUR GUARDS',desc:'boss devours a guard each cycle (+80 HP) — clear guards first'}},
+ {name:'Meltdown',types:['circle','square','triangle','hex'],n:14,hp:245,armor:16,grav:.7,wind:-50,tip:'Everything at once. Build the chain.',rule:{id:'meltdown',name:'MELTDOWN',desc:'armor + low grav + reverse wind at once'}},
+ {name:'FINAL: Shape King',boss:'king',hp:1200,tip:'It changes shape. Match its weakness!',rule:{id:'shapeshift',name:'SHAPE SHIFT',desc:'king changes shape as it takes hits — re-match its weakness'}}];
+const ruleVal=(k,d)=>{const r=G&&G.curLevel&&G.curLevel.rule;return r&&r[k]!=null?r[k]:d};
+/* GPT P1-1: 12 upgrades, 3 schools x4. Every offer row shows one card per
+   school, so a pure-school build is always available. */
+const SCHOOLS={
+ chain:{name:'CHAIN 连锁',color:'#A77BFF',desc:'longer, wider cascades'},
+ pierce:{name:'PIERCE 穿刺',color:'#FF4F79',desc:'shards punch through lines'},
+ break:{name:'BREAK 破甲',color:'#FFB43B',desc:'shatter armor and bosses'}};
 const UPGRADES=[
- {id:'split',name:'Extra Shard',desc:'+1 shard on every split',icon:'✦'},
- {id:'dmg',name:'Sharp Edges',desc:'+20% shard damage',icon:'▲'},
- {id:'radius',name:'Wide Burst',desc:'+18 burst radius',icon:'◎'},
- {id:'decay',name:'Long Chain',desc:'Chain decay is gentler',icon:'∞'},
- {id:'charge',name:'Fast Charge',desc:'Charge 40% faster',icon:'⚡'},
- {id:'time',name:'Extra Time',desc:'+10s on every level',icon:'◷'},
- {id:'score',name:'Style Points',desc:'+50% score',icon:'★'},
- {id:'hex',name:'Hex Cascade',desc:'Hex spawns +1 mini shard',icon:'⬡'},
- {id:'pierce',name:'Deep Pierce',desc:'Triangles pierce +1 target',icon:'➤'},
- {id:'bounce',name:'Super Bounce',desc:'Circles bounce +1 time',icon:'●'},
- {id:'fusion',name:'Fusion Core',desc:'Fusion damage +60%',icon:'⬢'},
- {id:'burst',name:'Heavy Tap',desc:'Tap burst +35% damage',icon:'✸'}];
-let G=null;
-function newMods(){return{split:0,dmg:1,radius:90,decay:0,charge:1,time:0,score:1,hex:0,pierce:0,bounce:0,fusion:1,burst:1}}
-function newGame(seed,daily){rng=mulberry(seed);G={state:'title',seed,daily:!!daily,level:0,score:0,best:+(localStorage.getItem('sb_best')||0),
- mods:newMods(),targets:[],shards:[],parts:[],floats:[],rings:[],chain:0,chainT:0,maxChain:0,time:60,shake:0,flash:0,
- charge:null,fuseCool:0,endless:false,wave:0,offers:[],rank:'',levelScore:0,kills:0,fusions:0,muted:localStorage.getItem('sb_mute')==='1',t:0,msg:'',msgT:0,spawnT:0};
+ {id:'split',school:'chain',name:'Extra Shard',desc:'+1 shard on every split',icon:'✦'},
+ {id:'decay',school:'chain',name:'Long Chain',desc:'Chain decay is gentler',icon:'∞'},
+ {id:'hex',school:'chain',name:'Hex Cascade',desc:'Hex spawns +1 mini shard',icon:'⬡'},
+ {id:'fusion',school:'chain',name:'Fusion Core',desc:'Fusion damage +60%',icon:'⬢'},
+ {id:'pierce',school:'pierce',name:'Deep Pierce',desc:'Triangles pierce +1 target',icon:'➤'},
+ {id:'bounce',school:'pierce',name:'Super Bounce',desc:'Circles bounce +1 time',icon:'●'},
+ {id:'dmg',school:'pierce',name:'Sharp Edges',desc:'+20% shard damage',icon:'▲'},
+ {id:'charge',school:'pierce',name:'Fast Charge',desc:'Charge 40% faster',icon:'⚡'},
+ {id:'radius',school:'break',name:'Wide Burst',desc:'+18 burst radius',icon:'◎'},
+ {id:'burst',school:'break',name:'Heavy Tap',desc:'Tap burst +35% damage',icon:'✸'},
+ {id:'shatter',school:'break',name:'Armor Shatter',desc:'Strip +8 armor/hit, +25% vs armored',icon:'⛏'},
+ {id:'breaker',school:'break',name:'Boss Breaker',desc:'+20% damage vs bosses',icon:'♜'}];
+/* GPT P1-3: transparent scoring, per level out of 10000. */
+const SCORE_RULES={max:10000,clear:4000,time:2500,chain:2000,chainCap:60,weak:1500,
+ ranks:[['S',9000],['A',7500],['B',5500],['C',0]]};
+function scoreLevel(o){const timeFrac=clamp(o.timeLeft/o.totalTime,0,1);
+ const weakRate=(o.weak+o.resist)?o.weak/(o.weak+o.resist):1;
+ const parts={clear:SCORE_RULES.clear,time:Math.round(SCORE_RULES.time*timeFrac),
+  chain:Math.round(SCORE_RULES.chain*Math.min(o.maxChain,SCORE_RULES.chainCap)/SCORE_RULES.chainCap),
+  weak:Math.round(SCORE_RULES.weak*weakRate)};
+ const total=Math.min(SCORE_RULES.max,parts.clear+parts.time+parts.chain+parts.weak);
+ const rank=SCORE_RULES.ranks.find(r=>total>=r[1])[0];
+ return{parts,total,rank,timeFrac:+timeFrac.toFixed(3),weakRate:+weakRate.toFixed(3),maxChain:o.maxChain}}
+/* GPT P2: 12 achievements, real behaviour only, persisted in localStorage */
+const ACHIEVEMENTS=[
+ {id:'first_burst',icon:'✸',name:'First Burst',desc:'Burst once'},
+ {id:'first_clear',icon:'★',name:'Lab Rat',desc:'Clear a level'},
+ {id:'boss_slayer',icon:'♜',name:'Boss Slayer',desc:'Down a boss'},
+ {id:'king_down',icon:'👑',name:'Shape King Down',desc:'Clear all 12 levels'},
+ {id:'chain30',icon:'∞',name:'Chain x30',desc:'Reach a 30 chain'},
+ {id:'chain60',icon:'⬡',name:'Chain x60',desc:'Reach a 60 chain'},
+ {id:'combo_master',icon:'⬢',name:'Combo Master',desc:'Trigger all 4 combos'},
+ {id:'fusion10',icon:'✦',name:'Fusion x10',desc:'Fuse 10 shards'},
+ {id:'weakness100',icon:'◎',name:'Weakness Hunter',desc:'100 weakness hits'},
+ {id:'s_rank',icon:'S',name:'S Rank',desc:'Clear a level at S rank'},
+ {id:'daily_lab',icon:'📅',name:'Daily Lab',desc:'Clear a Daily Seed level'},
+ {id:'triple_school',icon:'⚖',name:'Triple School',desc:'Take 3+ upgrades from every school'}];
+
+let G=null; /* declared early: save layer runs before first newGame */
+/* ===== Versioned save with corruption recovery + migration =====
+   Schema v2 in sb_save; previous valid copy in sb_save_backup; writes go
+   tmp -> read-back validate -> backup old -> replace main (never one bad
+   write destroys everything). Legacy split keys (sb_best2/sb_achievements/
+   sb_volume/sb_mute/sb_particles/sb_daily_board_v*) are migrated on first
+   load and kept mirrored for older builds. Corrupt main -> backup ->
+   legacy -> defaults; recovery source is recorded, never a crash. */
+const SAVE_KEY='sb_save',SAVE_BACKUP_KEY='sb_save_backup',SAVE_TMP_KEY='sb_save_tmp',SAVE_SCHEMA=2;
+let SAVE=null,SAVE_RECOVERY={source:'init',corrupted:false,migratedFrom:null};
+function defaultSave(){return{schema:SAVE_SCHEMA,gameVersion:GAME_VERSION,best:0,achievements:[],
+ settings:{volume:.8,muted:false,particles:true},dailyBoards:{}}}
+function sanitizeDailyBoards(o){const out={};if(!o||typeof o!=='object'||Array.isArray(o))return out;
+ for(const ver of Object.keys(o)){const days=o[ver];if(!days||typeof days!=='object'||Array.isArray(days))continue;
+  out[ver]={};for(const dk of Object.keys(days)){const d=days[dk];
+   if(!d||typeof d!=='object'||!Array.isArray(d.entries))continue;
+   out[ver][dk]={seed:+d.seed||0,entries:d.entries.filter(e=>e&&isFinite(+e.score)).slice(0,3)
+    .map(e=>({score:Math.max(0,Math.round(+e.score)),timeSec:+e.timeSec||0,
+     build:e.build&&typeof e.build==='object'?{chain:e.build.chain|0,pierce:e.build.pierce|0,break:e.build.break|0}:null,
+     finishedAt:+e.finishedAt||0,version:e.version||ver,dateKey:e.dateKey||dk,seed:+e.seed||+d.seed||0}))}}}
+ return out}
+function validateSave(o){ /* strict structural check; returns clean copy or null */
+ if(!o||typeof o!=='object'||Array.isArray(o))return null;
+ if(o.schema!==SAVE_SCHEMA)return null;
+ if(!isFinite(+o.best)||+o.best<0||typeof o.best!=='number')return null;
+ if(!Array.isArray(o.achievements)||o.achievements.some(a=>typeof a!=='string'))return null;
+ const st=o.settings;if(!st||typeof st!=='object')return null;
+ if(typeof st.volume!=='number'||!(st.volume>=0&&st.volume<=1))return null;
+ if(typeof st.muted!=='boolean'||typeof st.particles!=='boolean')return null;
+ if(!o.dailyBoards||typeof o.dailyBoards!=='object'||Array.isArray(o.dailyBoards))return null;
+ const known=new Set(ACHIEVEMENTS.map(a=>a.id));
+ return{schema:SAVE_SCHEMA,gameVersion:o.gameVersion||GAME_VERSION,best:Math.round(o.best),
+  achievements:[...new Set(o.achievements.filter(a=>known.has(a)))],
+  settings:{volume:st.volume,muted:st.muted,particles:st.particles},
+  dailyBoards:sanitizeDailyBoards(o.dailyBoards)}}
+function migrateSave(o){ /* v0/v1 flat shape -> v2; returns {save,from} or null */
+ if(!o||typeof o!=='object'||Array.isArray(o))return null;
+ if(o.schema===SAVE_SCHEMA){const v=validateSave(o);return v?{save:v,from:2}:null}
+ if(o.schema!=null&&o.schema>SAVE_SCHEMA)return null; /* newer build: do not downgrade */
+ const flat=o.schema===1||o.best!=null||o.achievements!=null||o.volume!=null||o.settings!=null;
+ if(!flat)return null;
+ const st=o.settings&&typeof o.settings==='object'?o.settings:{};
+ const cand={schema:SAVE_SCHEMA,gameVersion:o.gameVersion||GAME_VERSION,
+  best:typeof o.best==='number'&&isFinite(o.best)?Math.max(0,o.best):0,
+  achievements:Array.isArray(o.achievements)?o.achievements.filter(a=>typeof a==='string'):[],
+  settings:{volume:typeof (st.volume!=null?st.volume:o.volume)==='number'
+     ?clamp(st.volume!=null?st.volume:o.volume,0,1):.8,
+   muted:!!(st.muted!=null?st.muted:o.muted),
+   particles:(st.particles!=null?st.particles:o.particles)!==false},
+  dailyBoards:o.dailyBoards&&typeof o.dailyBoards==='object'?o.dailyBoards:{}};
+ const v=validateSave(cand);return v?{save:v,from:o.schema==null?0:o.schema}:null}
+function legacySave(){ /* pre-unified split keys */
+ try{const best=localStorage.getItem('sb_best2'),ach=localStorage.getItem('sb_achievements'),
+  vol=localStorage.getItem('sb_volume'),mute=localStorage.getItem('sb_mute'),
+  part=localStorage.getItem('sb_particles');
+  const boards={};
+  try{if(typeof localStorage.length==='number'&&localStorage.key)
+   for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);
+    if(k&&k.startsWith('sb_daily_board_v')){try{boards[k.slice(15)]=JSON.parse(localStorage.getItem(k)||'{}')}catch(e){}}}}catch(e){}
+  if(best==null&&ach==null&&vol==null&&mute==null&&part==null&&!Object.keys(boards).length)return null;
+  let achArr=[];try{achArr=JSON.parse(ach||'[]')}catch(e){}
+  return migrateSave({best:+(best||0)||0,achievements:Array.isArray(achArr)?achArr:[],
+   volume:vol==null?.8:clamp(parseFloat(vol)||0,0,1),muted:mute==='1',
+   particles:part!=='0',dailyBoards:boards})}catch(e){return null}}
+function tryParseSave(raw){if(raw==null)return null;
+ try{return migrateSave(JSON.parse(raw))}catch(e){return null}}
+function loadSave(){let corrupted=false;
+ const mainRaw=(()=>{try{return localStorage.getItem(SAVE_KEY)}catch(e){return null}})();
+ const main=tryParseSave(mainRaw);
+ if(main){SAVE=main.save;SAVE_RECOVERY={source:'main',corrupted:false,migratedFrom:main.from<2?main.from:null};
+  if(main.from<2)saveGame({skipSync:true});return SAVE}
+ if(mainRaw!=null)corrupted=true;
+ let bakRaw=null;try{bakRaw=localStorage.getItem(SAVE_BACKUP_KEY)}catch(e){}
+ const bak=tryParseSave(bakRaw);
+ if(bak){SAVE=bak.save;SAVE_RECOVERY={source:'backup',corrupted,migratedFrom:bak.from<2?bak.from:null};
+  saveGame({skipSync:true});return SAVE}
+ if(bakRaw!=null)corrupted=true;
+ const leg=legacySave();
+ if(leg){SAVE=leg.save;SAVE_RECOVERY={source:'legacy',corrupted,migratedFrom:0};saveGame({skipSync:true});return SAVE}
+ SAVE=defaultSave();SAVE_RECOVERY={source:'default',corrupted,migratedFrom:null};return SAVE}
+function syncSaveFromGame(){if(!SAVE)SAVE=defaultSave();
+ if(typeof G!=='undefined'&&G){SAVE.best=Math.max(SAVE.best,G.best||0);
+  SAVE.achievements=[...new Set([...(SAVE.achievements||[]),...(G.achievements||[])])];
+  SAVE.settings={volume:G.volume,muted:!!G.muted,particles:!!G.particlesEnabled}}
+ SAVE.gameVersion=GAME_VERSION;return SAVE}
+function saveGame(opts){if(!(opts&&opts.skipSync))syncSaveFromGame(); /* load/recovery must not merge stale in-memory G over recovered data */const clean=validateSave(SAVE);if(!clean)return false;SAVE=clean;
+ const raw=JSON.stringify(SAVE);
+ try{localStorage.setItem(SAVE_TMP_KEY,raw);
+  if(!tryParseSave(localStorage.getItem(SAVE_TMP_KEY)))return false; /* read-back validate */
+  const prev=localStorage.getItem(SAVE_KEY);
+  if(prev!=null&&tryParseSave(prev))localStorage.setItem(SAVE_BACKUP_KEY,prev);
+  localStorage.setItem(SAVE_KEY,raw);
+  if(localStorage.removeItem)localStorage.removeItem(SAVE_TMP_KEY);
+  /* legacy mirrors for older builds */
+  localStorage.setItem('sb_best2',String(SAVE.best));
+  localStorage.setItem('sb_achievements',JSON.stringify(SAVE.achievements));
+  localStorage.setItem('sb_volume',String(SAVE.settings.volume));
+  localStorage.setItem('sb_mute',SAVE.settings.muted?'1':'0');
+  localStorage.setItem('sb_particles',SAVE.settings.particles?'1':'0');
+  for(const ver of Object.keys(SAVE.dailyBoards))
+   localStorage.setItem('sb_daily_board_v'+ver,JSON.stringify(SAVE.dailyBoards[ver]));
+  return true}catch(e){return false}}
+loadSave();
+function loadAchievements(){if(!SAVE)loadSave();return[...SAVE.achievements]} /* newGame already reloaded; avoid clobbering SAVE_RECOVERY */
+function unlockAch(id){if(!G||G.achievements.includes(id))return false;
+ G.achievements.push(id);G.newAchievements.push(id);
+ saveGame()
+ const a=ACHIEVEMENTS.find(x=>x.id===id);
+ if(a){G.msg='🏅 ACHIEVEMENT '+a.icon+' '+a.name+' ('+G.achievements.length+'/12)';G.msgT=3.4;
+  addFloat(480,120,'🏅 '+a.name,'#FFE600',24)}return true}
+function setVolume(v){G.volume=clamp(Math.round(v*100)/100,0,1);
+ if(G.volume>0)G.muted=false;saveGame();return G.volume}
+function setMuted(m){G.muted=!!m;saveGame();return G.muted}
+/* GPT V1.4: pooled particles, hard cap 150, player toggle persisted. */
+const PARTICLE_POOL_MAX=150;
+function particleStats(){const alive=G?G.parts.filter(p=>p.life>0).length:0;
+ return{cap:PARTICLE_POOL_MAX,poolSize:G?G.parts.length:0,alive,
+  enabled:G?!!G.particlesEnabled:true,...(G?G.particleStats:{})}}
+function setParticles(enabled){G.particlesEnabled=!!enabled;
+ saveGame()
+ if(!G.particlesEnabled)for(const p of G.parts)p.life=0;
+ return G.particlesEnabled}
+/* GPT V1.4: 10 named SFX events, distinct synth params, logged + counted.
+   Audio errors never block play; mute/volume suppress playback. */
+const SFX_EVENTS={
+ select:{freq:660,wave:'sine',dur:.07,gain:.05},
+ burst:{freq:180,wave:'triangle',dur:.18,gain:.14},
+ hit:{freq:320,wave:'sine',dur:.09,gain:.07},
+ weak:{freq:880,wave:'triangle',dur:.13,gain:.10},
+ resist:{freq:140,wave:'sawtooth',dur:.12,gain:.06},
+ combo:{freq:990,wave:'square',dur:.22,gain:.10},
+ fusion:{freq:740,wave:'sine',dur:.20,gain:.09},
+ bossWarn:{freq:220,wave:'sawtooth',dur:.35,gain:.12},
+ bossHit:{freq:90,wave:'triangle',dur:.30,gain:.16},
+ clear:{freq:784,wave:'triangle',dur:.28,gain:.11}};
+let AC=null;
+function playSfx(event,chain,type){const spec=SFX_EVENTS[event];if(!spec)return false;
+ chain=clamp(chain||0,0,12);
+ const suppressed=!!(G.muted||G.volume<=0);
+ G.sfxCounts[event]=(G.sfxCounts[event]||0)+1;
+ let played=false;
+ if(!suppressed){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+  const o=AC.createOscillator(),g=AC.createGain();
+  o.type=type&&TYPES[type]?TYPES[type].wave:spec.wave;
+  o.frequency.value=spec.freq*Math.pow(2,Math.min(chain,12)/24);
+  g.gain.setValueAtTime(spec.gain*(G.volume==null?.8:G.volume),AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+spec.dur);
+  o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+spec.dur+.02);played=true}catch(e){}}
+ G.sfxLog.push({event,t:+G.t.toFixed(3),chain,suppressed,played});
+ if(G.sfxLog.length>200)G.sfxLog.splice(0,G.sfxLog.length-200);
+ return played}
+function tone(type,chain){return playSfx('hit',chain,type)} /* legacy shape-tone wrapper */
+/* GPT P1-5 (honest local scope): LOCAL daily board only — this device/browser,
+   NOT a global/server leaderboard. Same UTC seed for everyone that day;
+   max 3 scored (12-level-clear) submissions per day, highest kept first;
+   boards are separated by game version so old-version scores never mix. */
+const DAILY_MAX_ATTEMPTS=3;
+function dailyDateKey(d){d=d||new Date();return d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0')+'-'+String(d.getUTCDate()).padStart(2,'0')}
+function dailySeedFor(d){d=d||new Date();return d.getUTCFullYear()*10000+(d.getUTCMonth()+1)*100+d.getUTCDate()}
+function dailyBoardKey(version){return 'sb_daily_board_v'+(version||GAME_VERSION)}
+function loadDailyBoards(version){if(!SAVE)loadSave();
+ const o=SAVE.dailyBoards[version||GAME_VERSION];
+ return o&&typeof o==='object'?JSON.parse(JSON.stringify(o)):{}}
+function dailyBoard(dateKey,version){const b=loadDailyBoards(version)[dateKey||dailyDateKey()];
+ const entries=(b&&Array.isArray(b.entries))?b.entries.slice():[];
+ entries.sort((a,c)=>c.score-a.score||a.timeSec-c.timeSec||a.finishedAt-c.finishedAt);
+ return{version:version||GAME_VERSION,dateKey:dateKey||dailyDateKey(),seed:b?b.seed:dailySeedFor(),
+  entries,attemptsUsed:entries.length,attemptsLeft:Math.max(0,DAILY_MAX_ATTEMPTS-entries.length),
+  best:entries.length?entries[0].score:0,localOnly:true}}
+function submitDailyScore(entry,opts){opts=opts||{};
+ const version=opts.version||GAME_VERSION,dateKey=opts.dateKey||dailyDateKey();
+ const boards=loadDailyBoards(version);
+ const day=boards[dateKey]&&Array.isArray(boards[dateKey].entries)?boards[dateKey]
+  :{seed:opts.seed||dailySeedFor(),entries:[]};
+ if(day.entries.length>=DAILY_MAX_ATTEMPTS)
+  return{accepted:false,reason:'daily-limit',...dailyBoard(dateKey,version)};
+ const rec={score:Math.max(0,Math.round(+entry.score||0)),
+  timeSec:Math.round((+entry.timeSec||0)*10)/10,
+  build:entry.build?{chain:entry.build.chain|0,pierce:entry.build.pierce|0,break:entry.build.break|0}:null,
+  finishedAt:+entry.finishedAt||Date.now(),version,dateKey,seed:day.seed};
+ day.entries.push(rec);boards[dateKey]=day;
+ const dates=Object.keys(boards).sort();
+ while(dates.length>30)delete boards[dates.shift()]; /* keep last 30 days per version */
+ SAVE.dailyBoards[version]=boards;saveGame()
+ const board=dailyBoard(dateKey,version);
+ return{accepted:true,rank:board.entries.indexOf(board.entries.find(e=>e.finishedAt===rec.finishedAt&&e.score===rec.score))+1,
+  entry:rec,...board}}
+function recordDailyWin(){if(!G.daily||G.dailyRecorded)return G.dailyResult;
+ G.dailyRecorded=true;
+ G.dailyResult=submitDailyScore({score:G.score,timeSec:G.runTime,build:G.build},
+  {seed:G.seed,dateKey:G.dailyDateKey||dailyDateKey()});
+ return G.dailyResult}
+function newMods(){return{split:0,dmg:1,radius:90,decay:0,charge:1,hex:0,pierce:0,bounce:0,fusion:1,burst:1,shatter:0,breaker:0}}
+function newGame(seed,daily){loadSave();rng=mulberry(seed);G={state:'title',seed,daily:!!daily,level:0,score:0,best:SAVE.best,
+ mods:newMods(),targets:[],shards:[],parts:(typeof G!=='undefined'&&G&&G.parts)||[],floats:[],rings:[],chain:0,chainT:0,maxChain:0,time:60,shake:0,flash:0,
+ charge:null,fuseCool:0,endless:false,wave:0,offers:[],rank:'',levelScore:0,kills:0,fusions:0,sel:'circle',selCool:0,comboCool:0,lastAtk:null,hitLog:[],shapeUse:{circle:0,square:0,triangle:0,hex:0},levelStats:null,directorLog:(typeof G!=='undefined'&&G&&G.directorLog)||[],directorNext:null,energy:100,lives:3,aiRules:[],aiRadius:0,aiSpeed:1,aiTime:0,bossAtk:{t:8,warn:0,recover:0,period:8,recoverDur:6},stats:{bursts:0,weak:0,resist:0,miss:0},build:{chain:0,pierce:0,break:0},upgradesTaken:[],levelBreakdown:null,scoreParts:{clear:0,time:0,chain:0,weak:0},failReason:'',failTip:'',levelKills0:0,muted:SAVE.settings.muted,
+ volume:SAVE.settings.volume,particlesEnabled:SAVE.settings.particles,particleStats:(typeof G!=='undefined'&&G&&G.particleStats)||{spawned:0,allocated:0,reused:0,recycled:0,suppressed:0,peak:0},sfxLog:[],sfxCounts:{},aiCombo:null,t:0,msg:'',msgT:0,spawnT:0,
+ achievements:loadAchievements(),newAchievements:[],combosSeen:[],damageByShape:{circle:0,square:0,triangle:0,hex:0},
+ failCount:0,failStats:null,levelSnapshot:null,directorTemplate:null,directorSpeed:1,lastDirectorApplied:null,autoPaused:false,pauseReason:'',
+ runTime:0,dailyRecorded:false,dailyResult:null,dailyDateKey:daily?dailyDateKey():null};
  return G}
 newGame(20261227,false);
 const qs=new URLSearchParams(location.search);
-function startRun(daily){const d=new Date();const seed=daily?d.getFullYear()*10000+(d.getMonth()+1)*100+d.getDate():(+qs.get('seed')||RI(1,99999999));
+function startRun(daily){const seed=daily?dailySeedFor():(+qs.get('seed')||RI(1,99999999)); /* UTC date seed: same for all devices/timezones that day */
  newGame(seed,daily);startLevel(0)}
-function startLevel(i){G.level=i;const L=LEVELS[i];G.targets=[];G.shards=[];G.parts=[];G.floats=[];G.rings=[];
- G.chain=0;G.maxChain=0;G.levelScore=0;G.state='play';G.time=(L.boss?120:60)+G.mods.time;G.spawnT=4;G.msg=L.tip;G.msgT=4.5;
- if(L.boss){spawnTarget(L.boss==='king'?'hex':L.boss,480,240,L.boss==='king'?86:78,L.hp,true);
-   for(let k=0;k<3;k++)spawnTarget(pick(['circle','triangle','square','hex']),R(120,840),R(110,480),30,40,false);}
- else for(let k=0;k<L.n;k++){const ty=L.types[k%L.types.length];
-   spawnTarget(ty,R(110,850),R(120,480),k===0&&i===0?54:R(28,42),L.hp*(0.85+rng()*0.4)*(G.endless?1+G.wave*.3:1),false,L.armor&&ty==='square'?L.armor:0);}
- if(i===0&&G.targets[0]){G.targets[0].x=480;G.targets[0].y=290;G.targets[0].vx=0;G.targets[0].vy=0}}
-function spawnTarget(type,x,y,r,hp,boss,armor){const a=rng()*6.283,sp=boss?26:R(18,52);
- G.targets.push({type,x,y,r,hp,max:hp,boss:!!boss,armor:armor||(boss&&type==='square'?14:0),vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
+function startLevel(i){G.level=i;rng=mulberry(((G.seed^Math.imul(i+1,2654435761))>>>0)||1); /* retry keeps this level seed */
+ const L=aiDirect(i);G.curLevel=L;G.lives=3;G.energy=100;G.bossAtk={t:i===9?10:8,warn:0,recover:0,period:i===9?10:8,recoverDur:i===9?7:6}; /* GPT: warn 1.5s, recover Boss1/King 6s, Boss2 7s */G.levelStats={bursts:0,weak0:G.stats.weak,resist0:G.stats.resist,combos:0,livesLost:0,shapeUse:{circle:0,square:0,triangle:0,hex:0},damageByShape:{circle:0,square:0,triangle:0,hex:0},t0:G.t};
+ G.levelSnapshot={score:G.score,mods:{...G.mods},build:{...G.build},upgradesTaken:[...G.upgradesTaken],
+  stats:{...G.stats},shapeUse:{...G.shapeUse},damageByShape:{...G.damageByShape},kills:G.kills,fusions:G.fusions,
+  scoreParts:{...G.scoreParts},directorNext:G.lastDirectorApplied?JSON.parse(JSON.stringify(G.lastDirectorApplied)):null};G.levelKills0=G.kills;G.targets=[];G.shards=[];for(const p of G.parts)p.life=0;G.floats=[];G.rings=[];
+ G.chain=0;G.maxChain=0;G.levelScore=0;G.state='play';G.time=(L.boss?120:60)+G.aiTime;G.spawnT=4;G.msg='⭐ '+L.rule.name+' | 🤖 AI: '+G.aiRules.map(r=>r.name).join(' + ')+(G.directorTemplate?' | 🎯 '+G.directorTemplate.name:'');G.msgT=6;
+ if(L.boss){spawnTarget(L.boss==='king'?'hex':L.boss,480,230,L.boss==='king'?86:78,L.hp,true); /* GPT spec HP 500/750/1200 */
+   let guards=L.boss==='hex'?4:3;if(L.guardScale)guards=Math.max(1,Math.round(guards*L.guardScale));
+   const eliteGuards=Math.round(guards*(L.eliteRate||0));
+   for(let k=0;k<guards;k++){const a=k/guards*6.283;spawnTarget(L.boss==='hex'?'circle':pick(['circle','triangle','square','hex']),
+     L.boss==='hex'?480+Math.cos(a)*190:R(120,840),L.boss==='hex'?230+Math.sin(a)*130:R(110,450),28,42,false);
+     const gt=G.targets[G.targets.length-1];
+     if(L.boss==='hex')gt.guard=true;
+     if(k<eliteGuards)makeElite(gt)}}
+ else{const eliteN=Math.round(L.n*(L.eliteRate||0));
+  for(let k=0;k<L.n;k++){const ty=L.types[k%L.types.length];
+   let px=R(110,850),py=R(120,450);
+   if(L.cluster){const a=rng()*6.283,rr=R(0,150);px=480+Math.cos(a)*rr;py=300+Math.sin(a)*rr*.7}
+   if(L.dispersed){const cols=Math.ceil(Math.sqrt(L.n*1.6));px=110+(k%cols)*(740/Math.max(1,cols-1||1));py=130+Math.floor(k/cols)*105}
+   spawnTarget(ty,px,py,k===0&&i===0?54:R(28,42),L.hp*1.7*(0.85+rng()*0.4)*(G.endless?1+G.wave*.3:1),false,L.armor&&ty==='square'?L.armor:0);
+   if(k<eliteN)makeElite(G.targets[G.targets.length-1])}}
+ if(i===0&&G.targets[0]){G.targets[0].x=480;G.targets[0].y=270;G.targets[0].vx=0;G.targets[0].vy=0}}
+function makeElite(t){t.elite=true;t.hp*=1.8;t.max=t.hp;t.r+=6;t.armor=(t.armor||0)+8;return t}
+function spawnTarget(type,x,y,r,hp,boss,armor){const a=rng()*6.283,sp=(boss?26:R(18,52))*(G.aiSpeed||1)*(G.directorSpeed||1)*ruleVal('speedMul',1);
+ const arm=armor||(boss&&type==='square'?14:0);
+ G.targets.push({type,x,y,r,hp,max:hp,boss:!!boss,armor:arm,maxArmor:arm,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
  rot:rng()*6.283,vr:R(-.7,.7),hitT:0,phase:0,king:type==='hex'&&boss&&LEVELS[G.level].boss==='king',weakT:0});}
-/* audio: pentatonic synth, errors never block play */
-let AC=null;function tone(type,chain){if(G.muted)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
- const scale=[261.63,293.66,329.63,392,440,523.25,587.33,659.25,783.99,880];
- const f=scale[clamp(chain,0,9)],o=AC.createOscillator(),g=AC.createGain();
- o.type=TYPES[type]?TYPES[type].wave:'sine';o.frequency.value=f;
- g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.22);
- o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+.24)}catch(e){}}
-function burst(x,y,power){power=power||1;const rad=G.mods.radius*(0.75+0.55*power);
+/* audio: see SFX_EVENTS / playSfx above (10 named events) */
+function selectShape(ty){if(G.selCool>0||G.sel===ty)return false;G.sel=ty;G.selCool=.25;playSfx('select',0,ty);return true}
+function burst(x,y,power){power=power||1;const cost=24+34*power;
+ if(G.state==='play'&&G.energy<cost){addFloat(x,y,'NO ENERGY — pick & wait','#FF4F79',17);return}
+ if(G.state==='play')G.energy-=cost;G.stats.bursts++;unlockAch('first_burst');G.shapeUse[G.sel]++;if(G.levelStats){G.levelStats.bursts++;G.levelStats.shapeUse[G.sel]++}
+ const sel=G.sel,rad=(G.mods.radius+G.aiRadius)*(0.75+0.55*power);
  G.rings.push({x,y,r:8,max:rad,t:0,color:'#ffffff'});G.shake=Math.min(7,2+power*3);G.flash=.12;
- let hitAny=false;
+ let hitAny=false;const directHits=[];
  for(const t of[...G.targets]){const d=Math.hypot(t.x-x,t.y-y);
-  if(d<rad+t.r){hitAny=true;damageTarget(t,(12+17*power)*G.mods.burst*(1-d/(rad+t.r)*.45),0,'burst',x,y)}}
- if(!hitAny)addFloat(x,y,'MISS','#8fa3c8',17);
- tone('circle',G.chain);setTimeout(()=>tone('triangle',G.chain+2),70);setTimeout(()=>tone('hex',G.chain+4),140)}
+  if(d<rad+t.r){hitAny=true;directHits.push(t);damageTarget(t,(12+17*power)*G.mods.burst*(1-d/(rad+t.r)*.45),0,sel,x,y)}}
+ if(!hitAny){G.stats.miss++;addFloat(x,y,'MISS','#8fa3c8',17)}
+ /* selected shape erupts into its own shards — shape choice IS the attack */
+ const T=TYPES[sel],n=Math.min(10,T.split+G.mods.split);
+ for(let i=0;i<n;i++){const a=i/n*6.283+R(-.2,.2),sp=R(210,360)*(0.7+0.5*power);
+  G.shards.push({type:sel,x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,r:10,dmg:T.dmg*G.mods.dmg*(0.45+0.4*power),
+   layer:1,life:2.2,rot:rng()*6.283,bounces:sel==='circle'?2+G.mods.bounce+ruleVal('bounceBonus',0):0,
+   pierce:sel==='triangle'?1+G.mods.pierce:0,fused:false,hitSet:new Set(),cool:.08})}
+ if(G.shards.length>80)G.shards.splice(0,G.shards.length-80);
+ /* GPT V1.1 combo: exact order + same target + 2.5s window + 6s cooldown.
+    triangle+hex additionally requires triangle to have pierced >=2 targets. */
+ if(G.lastAtk&&G.t-G.lastAtk.t<=2.5&&G.comboCool<=0){const ck=comboKey(G.lastAtk.type,sel);
+  const prev=G.lastAtk.type,recent=(G.hitLog||[]).filter(h=>h.src===prev&&G.t-h.t<=2.5);
+  const common=recent.filter(h=>directHits.includes(h.target));
+  let comboOk=false;
+  if(prev==='circle'&&sel==='triangle')comboOk=common.length>0;
+  else if(prev==='square'&&sel==='hex')comboOk=common.some(h=>h.armored);
+  else if(prev==='triangle'&&sel==='hex')comboOk=new Set(recent.map(h=>h.target)).size>=2&&common.length>0;
+  else if(prev==='circle'&&sel==='square')comboOk=common.length>0;
+  if(COMBOS[ck]&&comboOk){G.comboCool=6;if(G.levelStats)G.levelStats.combos++;
+   if(!G.combosSeen.includes(ck))G.combosSeen.push(ck);
+   if(G.combosSeen.length>=4)unlockAch('combo_master');
+   addFloat(x,y-56,COMBOS[ck].name+'!', '#FFE600',26);playSfx('combo',G.chain);G.rings.push({x,y,r:10,max:120,t:0,color:'#FFE600'});
+   if(ck==='circle+triangle')for(let i=0;i<3;i++){const a=i/3*6.283;
+     G.shards.push({type:'triangle',x,y,vx:Math.cos(a)*380,vy:Math.sin(a)*380,r:11,dmg:22*1.5*G.mods.dmg,layer:1,life:2.4,rot:0,bounces:0,pierce:2,fused:true,combo:ck,hitSet:new Set(),cool:0})}
+   if(ck==='hex+square')for(const t of[...G.targets])if(Math.hypot(t.x-x,t.y-y)<100+t.r){
+     t.armor=Math.max(0,t.armor-20);damageTarget(t,32*G.mods.dmg,0,'square',x,y)}
+   if(ck==='hex+triangle'){const near=[...G.targets].sort((a,b)=>Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y)).slice(0,3);
+     for(const t of near)damageTarget(t,22*2*.6*G.mods.dmg,0,'triangle',x,y);
+     for(let i=0;i<2;i++)G.shards.push({type:'triangle',x,y,vx:R(-300,300),vy:R(-300,300),r:10,dmg:22*G.mods.dmg,layer:1,life:2,rot:0,bounces:0,pierce:2,fused:true,combo:ck,hitSet:new Set(),cool:0})}
+   if(ck==='circle+square')for(const t of[...G.targets])if(Math.hypot(t.x-x,t.y-y)<110+t.r){
+     t.stun=Math.max(t.stun||0,.8);damageTarget(t,24*1.5*G.mods.dmg,0,'square',x,y)}}}
+ G.lastAtk={type:sel,t:G.t};
+ playSfx('burst',G.chain,sel)}
 function damageTarget(t,dmg,layer,src,sx,sy){if(t.hp<=0)return;
- let eff=dmg*(t.boss?(src==='burst'?.45:.62):1)*(G.chain>25?Math.max(.35,1-(G.chain-25)*.012):1);const armored=t.armor>0;
- if(armored){if(src==='square'){eff=dmg*1.5;t.armor=Math.max(0,t.armor-6);addFloat(t.x,t.y-t.r-8,'BREAK!','#FFB43B',16)}
+ let eff=dmg*(t.boss?(G.bossAtk.recover>0?.55:.34)*(1+.2*G.mods.breaker):1)*(G.chain>18?Math.max(.3,1-(G.chain-18)*.016):1);
+ const counterMult=(COUNTER[src]&&COUNTER[src][t.type])||1;eff*=counterMult;
+ if(G.hitLog){G.hitLog.push({src,target:t,t:G.t,armored:t.armor>0});
+  while(G.hitLog.length&&G.t-G.hitLog[0].t>2.5)G.hitLog.shift();
+  if(G.hitLog.length>240)G.hitLog.splice(0,G.hitLog.length-240)}
+ if(counterMult>1){G.stats.weak++;if(t.boss&&G.bossAtk.warn>0){G.bossAtk.warn=0;G.bossAtk.t=G.bossAtk.period;
+   addFloat(t.x,t.y-t.r-34,'INTERRUPTED!','#FFE600',24);G.energy=Math.min(100,G.energy+30);G.bossAtk.recover=G.bossAtk.recoverDur||6}}
+ else if(counterMult<1){G.stats.resist++}
+ const armored=t.armor>0;
+ if(armored){eff*=1+.25*G.mods.shatter;if(src==='square'||src==='hex'){eff*=(src==='square'?1.5:1.2);t.armor=Math.max(0,t.armor-6-8*G.mods.shatter-(src==='square'?ruleVal('breakBonus',0):0));addFloat(t.x,t.y-t.r-8,'BREAK!','#FFB43B',16)}
   else if(src==='triangle')eff=dmg*.75;else eff=dmg*.35}
- t.hp-=eff;t.hitT=.14;G.chain++;G.chainT=.35;G.maxChain=Math.max(G.maxChain,G.chain);
- const pts=Math.round(eff*(1+Math.min(G.chain,30)*.06)*G.mods.score);G.score+=pts;G.levelScore+=pts;
- addFloat(t.x+R(-14,14),t.y-t.r-4,'+'+pts,TYPES[t.type].color,15+Math.min(10,G.chain));
+ if(TYPES[src]){G.damageByShape[src]+=eff;if(G.levelStats)G.levelStats.damageByShape[src]+=eff}
+ t.hp-=eff;t.hitT=.14;G.chain++;G.chainT=ruleVal('chainWindow',.35);G.maxChain=Math.max(G.maxChain,G.chain);
+ if(G.maxChain>=30)unlockAch('chain30');if(G.maxChain>=60)unlockAch('chain60');
+ if(G.stats.weak>=100)unlockAch('weakness100');
+ addFloat(t.x+R(-14,14),t.y-t.r-4,'-'+Math.max(1,Math.round(eff)),TYPES[t.type].color,15+Math.min(10,G.chain));
  spawnParts(t.x,t.y,TYPES[t.type].color,armored&&src!=='square'?4:9);
- tone(t.type,G.chain);
+ playSfx(counterMult>1?'weak':counterMult<1?'resist':'hit',G.chain,t.type);
  if(t.king&&t.hp>0){t.weakT+=1;if(t.weakT>=7){t.weakT=0;const order=['circle','square','triangle','hex'];
    t.type=order[(order.indexOf(t.type)+1)%4];t.armor=t.type==='square'?16:0;addFloat(t.x,t.y-100,'SHAPE SHIFT!','#fff',24);G.msg='The King shifted! New weakness: '+TYPES[t.type].label;G.msgT=2.6}}
  if(t.boss&&t.hp>0){const ph=t.hp/t.max<.33?2:t.hp/t.max<.66?1:0;
-  if(ph>t.phase){t.phase=ph;t.vx*=1.5;t.vy*=1.5;addFloat(t.x,t.y-100,'ENRAGED!','#FF4F79',26);G.shake=8}}
+  if(ph>t.phase){t.phase=ph;if(t.king&&G.bossAtk.warn<=0)G.bossAtk.warn=1.5;t.vx*=1.5;t.vy*=1.5;addFloat(t.x,t.y-100,'ENRAGED!','#FF4F79',26);G.shake=8}}
  if(t.hp<=0)killTarget(t,layer,sx,sy);
  if(G.level===0&&G.kills===1){G.msg='Shards hurt other shapes. Chain them!';G.msgT=3}
  if(G.level===1&&G.kills===4){G.msg='Hold to CHARGE a bigger burst!';G.msgT=3}
  if(G.level===4&&G.fusions===1){G.msg='FUSION! Different shards = stronger shard.';G.msgT=3}}
-function killTarget(t,layer,sx,sy){t.hp=0;G.kills++;G.targets=G.targets.filter(o=>o!==t);
+function killTarget(t,layer,sx,sy){t.hp=0;G.kills++;if(t.boss)unlockAch('boss_slayer');G.targets=G.targets.filter(o=>o!==t);
  const T=TYPES[t.type],n=Math.min(12,T.split+G.mods.split+(t.boss?4:0));
  G.rings.push({x:t.x,y:t.y,r:10,max:t.r*2.6,t:0,color:T.color});spawnParts(t.x,t.y,T.color,t.boss?60:26);
- addFloat(t.x,t.y,(t.boss?'BOSS DOWN! ':'BURST!'),'#fff',t.boss?34:20);if(t.boss)[0,2,4,7,9].forEach((n,i)=>setTimeout(()=>tone('hex',n),i*90));
+ addFloat(t.x,t.y,(t.boss?'BOSS DOWN! ':'BURST!'),'#fff',t.boss?34:20);if(t.boss)playSfx('clear',9);
  if(layer<3)for(let i=0;i<n;i++){const a=(i/n)*6.283+R(-.25,.25),sp=R(190,380);
   G.shards.push({type:t.type,x:t.x,y:t.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,r:t.boss?13:10,
-   dmg:T.dmg*G.mods.dmg,layer:layer+1,life:2.6,rot:rng()*6.283,bounces:t.type==='circle'?2+G.mods.bounce:0,
+   dmg:T.dmg*G.mods.dmg,layer:layer+1,life:2.6,rot:rng()*6.283,bounces:t.type==='circle'?2+G.mods.bounce+ruleVal('bounceBonus',0):0,
    pierce:t.type==='triangle'?1+G.mods.pierce:0,fused:false,hitSet:new Set(),cool:0})}
  if(G.shards.length>64)G.shards.splice(0,G.shards.length-64);
  checkClear()}
-function spawnParts(x,y,color,n){for(let i=0;i<n;i++){const a=rng()*6.283,sp=R(40,300);
- G.parts.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,life:R(.25,.7),color,r:R(1.5,4)})}
- if(G.parts.length>420)G.parts.splice(0,G.parts.length-420)}
+function spawnParts(x,y,color,n){if(!G.particlesEnabled){G.particleStats.suppressed+=n;return 0}
+ let spawned=0;
+ for(let i=0;i<n;i++){let p=G.parts.find(q=>q.life<=0);
+  if(p)G.particleStats.reused++;
+  else if(G.parts.length<PARTICLE_POOL_MAX){p={};G.parts.push(p);G.particleStats.allocated++}
+  else{p=G.parts.reduce((a,q)=>q.life<a.life?q:a,G.parts[0]);G.particleStats.recycled++}
+  const a=rng()*6.283,sp=R(40,300);
+  p.x=x;p.y=y;p.vx=Math.cos(a)*sp;p.vy=Math.sin(a)*sp;p.life=R(.25,.7);p.color=color;p.r=R(1.5,4);
+  spawned++;G.particleStats.spawned++}
+ G.particleStats.peak=Math.max(G.particleStats.peak,G.parts.filter(q=>q.life>0).length);
+ return spawned}
 function addFloat(x,y,text,color,size){G.floats.push({x,y,text,color,size,life:1})}
+function fail(reason){playSfx('bossHit',0);G.state='over';G.failReason=reason;G.failCount++;saveBest();
+ const ls=G.levelStats||{shapeUse:{...G.shapeUse},damageByShape:{...G.damageByShape},combos:0};
+ G.failStats={level:G.level+1,shapeUse:{...ls.shapeUse},damageByShape:{...ls.damageByShape},
+  maxChain:G.maxChain,combos:ls.combos||0,weak:G.stats.weak-(ls.weak0||0),resist:G.stats.resist-(ls.resist0||0),
+  bursts:G.stats.bursts,miss:G.stats.miss,fusions:G.fusions,upgradesKept:[...G.upgradesTaken],build:{...G.build}};
+ const boss=G.targets.find(t=>t.boss);
+ G.failTip=(G.failCount===1&&boss)?'First fail tip: this boss is weak to '+TYPES[WEAK[boss.type]].label+' — interrupt its 1.5s warning with that shape.':
+  G.stats.resist>G.stats.weak?'Tip: hit each target with the shape shown above it (its weakness) — resisted hits deal only 75%.':
+  G.maxChain<8?'Tip: start chains with HEX, then fuse different shards for combo attacks.':
+  G.stats.miss>6?'Tip: burst the densest cluster, not empty space — energy is limited.':
+  'Tip: charge bursts on clusters and interrupt boss warnings with weakness shards.'}
+function retryLevel(){ /* GPT P1-6: same level seed, upgrades/build kept, score snapshot restored */
+ const snap=G.levelSnapshot,lv=G.level;
+ if(snap){G.score=snap.score;G.mods={...snap.mods};G.build={...snap.build};
+  G.upgradesTaken=[...snap.upgradesTaken];G.stats={...snap.stats};G.shapeUse={...snap.shapeUse};
+  G.damageByShape={...snap.damageByShape};G.kills=snap.kills;G.fusions=snap.fusions;
+  G.scoreParts={...snap.scoreParts};G.directorNext=snap.directorNext?JSON.parse(JSON.stringify(snap.directorNext)):null}
+ G.charge=null;startLevel(lv);return G.state}
 function checkClear(){if(G.state!=='play'||G.targets.length)return;
- const L=LEVELS[G.level],frac=G.time/(L.boss?120:60);
- G.rank=frac>.72&&G.maxChain>=12?'S':frac>.5?'A':frac>.28?'B':'C';
- const bonus=Math.round(G.time*12*G.mods.score);G.score+=bonus;G.levelScore+=bonus;
- if(G.level>=11&&!G.endless){G.state='win';saveBest();return}
- G.offers=[];const pool=[...UPGRADES];
- for(let i=0;i<3;i++)G.offers.push(pool.splice(Math.floor(rng()*pool.length),1)[0]);
+ if(G.levelStats){const L0=LEVELS[G.level];
+  G.directorNext=directorEvaluate({bursts:G.levelStats.bursts,hits:G.kills-G.levelKills0,
+   weak:G.stats.weak-G.levelStats.weak0,resist:G.stats.resist-G.levelStats.resist0,
+   combos:G.levelStats.combos,maxChain:G.maxChain,timeUsed:(L0.boss?120:60)-G.time,boss:!!L0.boss,
+   livesLost:G.levelStats.livesLost,shapeUse:G.levelStats.shapeUse});
+  G.msg='🤖 AI DIRECTOR score '+G.directorNext.score+' → '+G.directorNext.decision}
+ const L=G.curLevel||LEVELS[G.level];
+ const bd=scoreLevel({timeLeft:G.time,totalTime:(L.boss?120:60)+G.aiTime,maxChain:G.maxChain,
+  weak:G.stats.weak-(G.levelStats?G.levelStats.weak0:0),
+  resist:G.stats.resist-(G.levelStats?G.levelStats.resist0:0)});
+ playSfx('clear',G.maxChain);G.levelBreakdown={level:G.level+1,...bd};G.rank=bd.rank;G.levelScore=bd.total;G.score+=bd.total;
+ unlockAch('first_clear');if(bd.rank==='S')unlockAch('s_rank');if(G.daily)unlockAch('daily_lab');
+ for(const k in bd.parts)G.scoreParts[k]+=bd.parts[k];
+ if(G.level>=11&&!G.endless){G.state='win';unlockAch('king_down');saveBest();recordDailyWin();return}
+ G.offers=Object.keys(SCHOOLS).map(sc=>{const pool=UPGRADES.filter(u=>u.school===sc);
+  return pool[Math.floor(rng()*pool.length)]});
  G.state='upgrade'}
-function applyUpgrade(u){const m=G.mods;
+function applyUpgrade(u){const m=G.mods;if(u.school){G.build[u.school]++;G.upgradesTaken.push(u.id);
+  if(G.build.chain>=3&&G.build.pierce>=3&&G.build.break>=3)unlockAch('triple_school')}
  if(u.id==='split')m.split++;else if(u.id==='dmg')m.dmg*=1.2;else if(u.id==='radius')m.radius+=18;
  else if(u.id==='decay')m.decay=Math.min(.18,m.decay+.09);else if(u.id==='charge')m.charge*=1.4;
- else if(u.id==='time')m.time+=10;else if(u.id==='score')m.score*=1.5;else if(u.id==='hex')m.hex++;
+ else if(u.id==='hex')m.hex++;else if(u.id==='shatter')m.shatter++;else if(u.id==='breaker')m.breaker++;
  else if(u.id==='pierce')m.pierce++;else if(u.id==='bounce')m.bounce++;
  else if(u.id==='fusion')m.fusion*=1.6;else if(u.id==='burst')m.burst*=1.35;
- tone('hex',6);if(G.endless){G.wave++;startLevel(10)}else startLevel(G.level+1)}
-function saveBest(){if(G.score>G.best){G.best=G.score;localStorage.setItem('sb_best',String(G.best))}}
-function update(dt){G.t+=dt;if(G.msgT>0)G.msgT-=dt;G.shake=Math.max(0,G.shake-dt*26);G.flash=Math.max(0,G.flash-dt);
+ playSfx('select',6);if(G.endless){G.wave++;startLevel(10)}else startLevel(G.level+1)}
+function shareCardText(){const overall=G.score>=108000?'S':G.score>=90000?'A':G.score>=66000?'B':'C';
+ return 'SHAPE BURST score '+G.score+' / 120000 ('+overall+') · build CHAIN '+G.build.chain+
+  ' / PIERCE '+G.build.pierce+' / BREAK '+G.build.break+' · max chain x'+G.maxChain+
+  ' · achievements '+G.achievements.length+'/12 · seed '+G.seed+(G.daily?' · DAILY (local board, not global)':'')+' · v'+GAME_VERSION}
+function makeShareCard(){const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+ const overall=G.score>=108000?'S':G.score>=90000?'A':G.score>=66000?'B':'C';
+ const d=new Date(),date=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+ const svg='<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">'
+  +'<rect width="960" height="540" fill="#101522"/>'
+  +'<circle cx="180" cy="120" r="42" fill="none" stroke="#29D9FF" stroke-width="7"/>'
+  +'<rect x="290" y="78" width="84" height="84" fill="none" stroke="#FFB43B" stroke-width="7"/>'
+  +'<path d="M500 70 L560 170 L440 170 Z" fill="none" stroke="#FF4F79" stroke-width="7"/>'
+  +'<path d="M680 70 L740 105 L740 175 L680 210 L620 175 L620 105 Z" fill="none" stroke="#A77BFF" stroke-width="7" transform="translate(60,-35)"/>'
+  +'<text x="480" y="265" font-family="sans-serif" font-size="64" font-weight="800" fill="#ffffff" text-anchor="middle">SHAPE BURST</text>'
+  +'<text x="480" y="335" font-family="sans-serif" font-size="46" font-weight="800" fill="#FFE600" text-anchor="middle">'+G.score+' / 120000 · '+overall+'</text>'
+  +'<text x="480" y="390" font-family="sans-serif" font-size="25" fill="#dbe6ff" text-anchor="middle">CHAIN '+G.build.chain+' · PIERCE '+G.build.pierce+' · BREAK '+G.build.break+' · max chain x'+G.maxChain+'</text>'
+  +'<text x="480" y="435" font-family="sans-serif" font-size="23" fill="#aebadb" text-anchor="middle">Achievements '+G.achievements.length+'/12 · seed '+G.seed+(G.daily?' · DAILY':'')+' · '+date+'</text>'
+  +'<text x="480" y="492" font-family="sans-serif" font-size="20" fill="#71809f" text-anchor="middle">'+esc('Pick a shape. Burst its weakness. Shape up!')+'</text></svg>';
+ return{svg,text:shareCardText(),filename:'shape-burst-card-'+G.seed+'.svg'}}
+function saveBest(){if(G.score>G.best)G.best=G.score;saveGame()}
+function update(dt){if(G.state==='pause')return; /* frozen: no timer/boss/combo decay in background */ G.t+=dt;if(G.msgT>0)G.msgT-=dt;G.shake=Math.max(0,G.shake-dt*26);G.flash=Math.max(0,G.flash-dt);
  for(const p of G.parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.92;p.vy*=.92;p.life-=dt}
- G.parts=G.parts.filter(p=>p.life>0);
+ /* dead particles stay in the pool for reuse (cap 150) */
  for(const f of G.floats){f.y-=42*dt;f.life-=dt*.8}G.floats=G.floats.filter(f=>f.life>0);
  for(const r of G.rings){r.t+=dt*2.6;r.r=r.max*(1-Math.pow(1-Math.min(1,r.t),3))}G.rings=G.rings.filter(r=>r.t<1);
  if(G.state!=='play')return;
- G.time-=dt;G.fuseCool=Math.max(0,G.fuseCool-dt);if(G.chainT>0){G.chainT-=dt;if(G.chainT<=0)G.chain=0}
- if(G.time<=0){G.time=0;G.state='over';saveBest();return}
- const L=LEVELS[G.level],grav=(L.grav==null?1:L.grav)*130,wind=L.wind||0;
+ G.runTime+=dt;G.time-=dt;G.selCool=Math.max(0,G.selCool-dt);G.comboCool=Math.max(0,G.comboCool-dt);G.bossAtk.recover=Math.max(0,G.bossAtk.recover-dt);G.energy=Math.min(100,G.energy+dt*20*ruleVal('energyMul',1));G.fuseCool=Math.max(0,G.fuseCool-dt);if(G.chainT>0){G.chainT-=dt;if(G.chainT<=0)G.chain=0}
+ if(G.time<=0){G.time=0;fail('TIME UP — '+G.targets.length+' target(s) left standing');return}
+ const L=G.curLevel||LEVELS[G.level],grav=(L.grav==null?1:L.grav)*130,wind=L.wind||0;
+ /* boss attack cycle: telegraphed warning, interrupt with weakness shape */
+ if(L.boss){const boss=G.targets.find(t=>t.boss);
+  if(boss){if(G.bossAtk.warn>0){G.bossAtk.warn-=dt;
+     if(G.bossAtk.warn<=0){G.lives--;if(G.levelStats)G.levelStats.livesLost++;G.bossAtk.recover=G.bossAtk.recoverDur||6;G.shake=10;G.flash=.25;G.bossAtk.t=G.bossAtk.period;
+      addFloat(480,150,'💥 BOSS HIT! Lives '+G.lives,'#FF4F79',30);playSfx('bossHit',0);
+      if(G.lives<=0){fail('BOSS OVERWHELMED YOU — interrupt its warning with '+TYPES[WEAK[boss.type]].label+' shards');return}}}
+   else{G.bossAtk.t-=dt;if(G.bossAtk.t<=0){G.bossAtk.warn=1.5;
+     if(L.boss==='hex'){const g=G.targets.find(t=>t.guard);
+       if(g){boss.hp=Math.min(boss.max,boss.hp+80);G.targets=G.targets.filter(o=>o!==g);
+        addFloat(boss.x,boss.y-110,'DEVOUR +80 HP — clear its guards!','#A77BFF',22)}}
+     addFloat(boss.x,boss.y-boss.r-46,'⚠ INCOMING — hit weakness to interrupt!','#FF4F79',20);playSfx('bossWarn',0)}}}}
  /* boss adds */
  if(L.boss){G.spawnT-=dt;if(G.spawnT<=0&&G.targets.length<6){G.spawnT=6;
    spawnTarget(pick(['circle','triangle','square','hex']),R(100,860),90,28,42,false);
    addFloat(480,86,'Reinforcements!','#8fa3c8',16)}}
- for(const t of G.targets){t.x+=t.vx*dt;t.y+=t.vy*dt;t.rot+=t.vr*dt;t.hitT=Math.max(0,t.hitT-dt);
+ for(const t of G.targets){if(ruleVal('armorRegen',0)&&t.maxArmor&&t.armor<t.maxArmor)t.armor=Math.min(t.maxArmor,t.armor+ruleVal('armorRegen',0)*dt);
+  if(t.stun>0){t.stun-=dt;if(rng()<.3)addFloat(t.x,t.y-t.r-14,'💫','#FFE600',15)}else{t.x+=t.vx*dt;t.y+=t.vy*dt}t.rot+=t.vr*dt;t.hitT=Math.max(0,t.hitT-dt);
   if(t.x<t.r+14){t.x=t.r+14;t.vx=Math.abs(t.vx)}if(t.x>946-t.r){t.x=946-t.r;t.vx=-Math.abs(t.vx)}
-  if(t.y<t.r+64){t.y=t.r+64;t.vy=Math.abs(t.vy)}if(t.y>586-t.r){t.y=586-t.r;t.vy=-Math.abs(t.vy)}}
+  if(t.y<t.r+64){t.y=t.r+64;t.vy=Math.abs(t.vy)}if(t.y>522-t.r){t.y=522-t.r;t.vy=-Math.abs(t.vy)}}
  /* shards */
  for(const s of G.shards){s.life-=dt;s.cool-=dt;s.vy+=grav*dt*.55;s.vx+=wind*dt;
   s.x+=s.vx*dt;s.y+=s.vy*dt;s.rot+=dt*7;
   if(s.x<16){s.x=16;s.vx=Math.abs(s.vx)*.9}if(s.x>944){s.x=944;s.vx=-Math.abs(s.vx)*.9}
-  if(s.y<66){s.y=66;s.vy=Math.abs(s.vy)*.9}if(s.y>584){s.y=584;s.vy=-Math.abs(s.vy)*.82}
+  if(s.y<66){s.y=66;s.vy=Math.abs(s.vy)*.9}if(s.y>526){s.y=526;s.vy=-Math.abs(s.vy)*.82}
   for(const t of[...G.targets]){if(s.life<=0)break;if(s.hitSet.has(t))continue;
    if(Math.hypot(s.x-t.x,s.y-t.y)<s.r+t.r){s.hitSet.add(t);
     const decay=Math.min(1,DECAY[clamp(s.layer-1,0,3)]+G.mods.decay*(s.layer-1));
     damageTarget(t,s.dmg*decay,s.layer,s.type,s.x,s.y);
+    if(s.combo==='hex+triangle'&&s.layer<3)for(let i=0;i<3;i++){const a=rng()*6.283;
+      G.shards.push({type:'triangle',x:s.x,y:s.y,vx:Math.cos(a)*300,vy:Math.sin(a)*300,r:7,dmg:14*G.mods.dmg,
+       layer:s.layer+1,life:1.4,rot:0,bounces:0,pierce:1,fused:false,hitSet:new Set(),cool:.1})}
+    if(s.combo==='circle+square'){t.stun=Math.max(t.stun||0,.8);for(const o of[...G.targets])if(o!==t&&Math.hypot(o.x-t.x,o.y-t.y)<95){o.stun=Math.max(o.stun||0,.8);damageTarget(o,s.dmg*.45*decay,s.layer,'square',s.x,s.y)}}
+    if(s.combo==='hex+square'){t.armor=Math.max(0,t.armor-20);for(const o of[...G.targets])if(o!==t&&Math.hypot(o.x-t.x,o.y-t.y)<100)damageTarget(o,s.dmg*2*.5,s.layer,'square',s.x,s.y)}
     if(s.type==='hex'&&s.layer<3&&G.shards.length<64){for(let i=0;i<2+G.mods.hex;i++){const a=rng()*6.283;
       G.shards.push({type:'hex',x:s.x,y:s.y,vx:Math.cos(a)*260,vy:Math.sin(a)*260,r:7,dmg:8*G.mods.dmg,
        layer:s.layer+1,life:1.6,rot:0,bounces:0,pierce:0,fused:false,hitSet:new Set(),cool:.1})}}
-    if(s.type==='circle'&&s.bounces>0){s.bounces--;const a=Math.atan2(s.y-t.y,s.x-t.x);
+    if((s.type==='circle'||s.combo)&&s.bounces>0){s.bounces--;const a=Math.atan2(s.y-t.y,s.x-t.x);
       s.vx=Math.cos(a)*330;s.vy=Math.sin(a)*330;s.hitSet.clear()}
-    else if(s.type==='triangle'&&s.pierce>0){s.pierce--}
+    else if((s.type==='triangle'||s.combo)&&s.pierce>0){s.pierce--}
     else s.life=0}}}
  G.shards=G.shards.filter(s=>s.life>0);
  /* fusion: different-type shards collide */
  outer:for(let i=0;i<G.shards.length;i++)for(let j=i+1;j<G.shards.length;j++){
   const a=G.shards[i],b=G.shards[j];
   if(G.fuseCool<=0&&a.type!==b.type&&!a.fused&&!b.fused&&a.cool<=0&&b.cool<=0&&Math.hypot(a.vx-b.vx,a.vy-b.vy)>150&&Math.hypot(a.x-b.x,a.y-b.y)<a.r+b.r){
-   a.fused=true;a.r=16;a.dmg=(a.dmg+b.dmg)*.85*G.mods.fusion;a.vx=(a.vx+b.vx)*.75;a.vy=(a.vy+b.vy)*.75;
-   G.fuseCool=.7;a.life=Math.max(a.life,2.2);a.hitSet.clear();b.life=0;G.fusions++;
-   addFloat(a.x,a.y-22,'FUSION!','#fff',19);spawnParts(a.x,a.y,'#ffffff',16);tone('hex',8);break outer}}
+   const ck=comboKey(a.type,b.type),combo=COMBOS[ck];
+   a.fused=true;a.combo=ck;a.r=16;a.dmg=(a.dmg+b.dmg)*.9*G.mods.fusion*ruleVal('fusionMul',1);a.vx=(a.vx+b.vx)*.85;a.vy=(a.vy+b.vy)*.85;
+   if(ck==='circle+triangle'){a.pierce+=2;a.dmg*=1.5}
+   if(ck==='hex+square'){a.bounces+=3;a.r=18}
+   if(ck==='circle+square'){a.r=20;a.bounces+=2;a.dmg*=1.3}
+   G.fuseCool=.7;a.life=Math.max(a.life,2.6);a.hitSet.clear();b.life=0;G.fusions++;
+   if(G.fusions>=10)unlockAch('fusion10');
+   if(!G.combosSeen.includes(ck))G.combosSeen.push(ck);
+   if(G.combosSeen.length>=4)unlockAch('combo_master');
+   addFloat(a.x,a.y-22,combo?combo.name+'!':'FUSION!','#fff',19);spawnParts(a.x,a.y,'#ffffff',16);playSfx('fusion',8);break outer}}
  G.shards=G.shards.filter(s=>s.life>0);
  if(!G.targets.length)checkClear()}
 /* drawing */
@@ -202,9 +728,9 @@ function draw(){ctx.setTransform(DPR*SX(),0,0,DPR*SY(),0,0);
  ctx.strokeStyle='rgba(90,120,200,.07)';ctx.lineWidth=1;
  for(let x=0;x<=960;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,600);ctx.stroke()}
  for(let y=0;y<=600;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(960,y);ctx.stroke()}
- ctx.save();if(G.shake>0)ctx.translate(R(-G.shake,G.shake),R(-G.shake,G.shake));
+ ctx.save();if(G.shake>0)ctx.translate((Math.random()*2-1)*G.shake,(Math.random()*2-1)*G.shake); /* visual only: never consume gameplay rng */
  buttons=[];
- if(G.state==='title')drawTitle();else{drawArena();
+ if(G.state==='title')drawTitle();else if(G.state==='board')drawBoard();else{drawArena();
   if(G.state==='upgrade')drawUpgrade();
   if(G.state==='over')drawEnd(false);
   if(G.state==='win')drawEnd(true);
@@ -214,11 +740,29 @@ function draw(){ctx.setTransform(DPR*SX(),0,0,DPR*SY(),0,0);
 function drawTitle(){const types=['circle','square','triangle','hex'];
  types.forEach((ty,i)=>{const x=300+i*120,y=150+Math.sin(G.t*2+i)*12;drawShape(ty,x,y,34,G.t*(i%2?-.8:.8));
   text(TYPES[ty].label,x,y+58,14,TYPES[ty].color)});
- text('SHAPE BURST',480,268,72,'#fff');text('GEOMETRY LAB · tap shapes · chain the burst · shape up!',480,318,19,'#aebadb','center',600);
- buttons.push({...button(480,392,300,64,'▶  PLAY','12 levels · 3 bosses','#29D9FF'),act:'play'});
- buttons.push({...button(480,474,300,56,'DAILY SEED','same lab for everyone today','#A77BFF'),act:'daily'});
- text('Hold to charge a bigger burst · Best '+G.best+(G.muted?' · 🔇 M':' · 🔊 M'),480,540,15,'#71809f','center',600)}
-function drawArena(){const L=LEVELS[G.level];
+ text('SHAPE BURST',480,252,68,'#fff');text('GEOMETRY LAB · tap shapes · chain the burst · shape up!',480,298,19,'#aebadb','center',600);
+ const db=dailyBoard();
+ buttons.push({...button(480,356,300,60,'▶  PLAY','12 levels · 3 bosses','#29D9FF'),act:'play'});
+ buttons.push({...button(480,428,340,56,'📅 DAILY SEED '+db.seed,db.attemptsLeft+'/3 scored left · best '+db.best,'#A77BFF'),act:'daily'});
+ buttons.push({...button(480,492,340,48,'🏆 LOCAL DAILY BOARD','this device only · not global','#FFB43B'),act:'board'});
+ text('Score/level 10000 = clear 4000 + time 2500 + chain 2000 + weakness 1500 · S ≥ 9000',480,540,15,'#FFE600','center',700);
+ text('Pick a shape (1-4) · Best '+G.best+' · 🏅 '+G.achievements.length+'/12 · v'+GAME_VERSION+' · 🔊 '+Math.round(G.volume*100)+'% (+/-)'+(G.muted?' 🔇 M':' M'),480,566,14,'#71809f','center',600);
+ buttons.push({x:864,y:524,w:84,h:48,act:'volume'});text('🔊 '+Math.round(G.volume*100)+'%',906,548,15,'#fff');
+ buttons.push({x:18,y:524,w:196,h:48,act:'particles'});
+ text('✨ PARTICLES '+(G.particlesEnabled?'ON':'OFF')+' (F)',116,548,15,G.particlesEnabled?'#fff':'#71809f')}
+function drawBoard(){panel();const db=dailyBoard();
+ text('🏆 LOCAL DAILY BOARD',480,92,42,'#FFE600');
+ text('本地榜 · 仅本机/浏览器 · 非全球排行榜 (local only, not global)',480,134,17,'#FFB43B','center',700);
+ text(db.dateKey+' (UTC) · seed '+db.seed+' · v'+db.version+' · scored '+db.attemptsUsed+'/3 · best '+db.best,480,166,16,'#dbe6ff','center',600);
+ text('Same UTC seed all day · only 12-level clears count · max 3/day · highest first',480,194,14,'#8fa3c8','center',600);
+ if(!db.entries.length)text('No local daily score yet — clear today\'s Daily Seed (all 12 levels).',480,270,18,'#aebadb','center',600);
+ db.entries.forEach((e,i)=>{const y=252+i*64;
+  text('#'+(i+1),300,y,26,i===0?'#FFE600':'#fff');
+  text(e.score+' pts',430,y,26,'#fff');
+  text(e.timeSec+'s',560,y,17,'#aebadb','center',600);
+  text(e.build?'C'+e.build.chain+'/P'+e.build.pierce+'/B'+e.build.break:'—',660,y,16,'#8fa3c8','center',600)});
+ buttons.push({...button(480,492,300,56,'← TITLE','','#29D9FF'),act:'title'})}
+function drawArena(){const L=G.curLevel||LEVELS[G.level];
  ctx.save();ctx.strokeStyle='rgba(120,160,255,.05)';ctx.lineWidth=2;
  [110,180,250].forEach((r,i)=>{ctx.beginPath();ctx.arc(480,330,r,G.t*(i%2?-.05:.05),G.t*(i%2?-.05:.05)+4.2);ctx.stroke()});ctx.restore();
  /* HUD */
@@ -226,11 +770,27 @@ function drawArena(){const L=LEVELS[G.level];
  text('LV '+(G.level+1)+'  '+L.name,18,27,19,'#fff','left');
  text('SCORE '+G.score,480,27,21,'#FFE600');
  text('⏱ '+Math.ceil(G.time)+'s',700,27,20,G.time<10?'#FF4F79':'#fff');
- text('TARGETS '+G.targets.length,852,27,17,'#aebadb','right');
-  buttons.push({x:866,y:6,w:40,h:42,act:'pause'});text('⏸',886,27,20,'#fff');
-  buttons.push({x:912,y:6,w:40,h:42,act:'mute'});text(G.muted?'🔇':'🔊',932,27,18,'#fff');
+ text('TARGETS '+G.targets.length,856,27,17,'#aebadb','right');
+  buttons.push({x:862,y:3,w:48,h:48,act:'pause'});text('⏸',886,27,20,'#fff');
+  buttons.push({x:910,y:3,w:48,h:48,act:'mute'});text(G.muted?'🔇':'🔊',934,27,18,'#fff');
  if(G.chain>1)text('CHAIN ×'+G.chain,480,82,30,'#fff');
- if(G.msgT>0)text(G.msg,480,566,18,'#dbe6ff');
+ if(G.msgT>0)text(G.msg,480,516,16,'#dbe6ff');
+ /* AI director rule strip + energy + selector */
+ text('🤖 AI: '+G.aiRules.map(r=>r.name).join(' + '),18,72,13,'#A77BFF','left',700);
+ text('⭐ '+L.rule.name+': '+L.rule.desc,18,516,13,'#FFE600','left',700);
+ ctx.fillStyle='rgba(255,255,255,.14)';ctx.fillRect(18,84,150,8);
+ ctx.fillStyle=G.energy<30?'#FF4F79':'#29D9FF';ctx.fillRect(18,84,150*G.energy/100,8);
+ text('ENERGY',18,104,11,'#8fa3c8','left',700);
+ if(L.boss)text('❤'.repeat(Math.max(0,G.lives)),942,72,17,'#FF4F79','right');
+ ctx.fillStyle='rgba(10,14,26,.92)';ctx.fillRect(0,534,960,66);
+ text('ATTACK SHAPE (1-4):',18,567,14,'#8fa3c8','left',700);
+ if(innerWidth>=760)['circle','square','triangle','hex'].forEach((ty,i)=>{const x=250+i*150,sel=G.sel===ty;
+  if(sel){ctx.save();ctx.strokeStyle=TYPES[ty].color;ctx.lineWidth=3;ctx.shadowColor=TYPES[ty].color;ctx.shadowBlur=14;
+   ctx.beginPath();ctx.roundRect(x-62,540,124,54,12);ctx.stroke();ctx.restore()}
+  drawShape(ty,x-34,567,15,G.t,sel?1:.55,2.5);
+  text(TYPES[ty].label,x+18,558,14,sel?'#fff':'#8fa3c8');text('beats '+BEATS[ty],x+18,578,11,TYPES[ty].color,'center',600);
+  buttons.push({x:x-62,y:540,w:124,h:54,act:'sel_'+ty})});
+ text(G.comboCool>0?'combo CD '+G.comboCool.toFixed(1)+'s':'combo READY (2 shapes <2.5s)',942,516,12,G.comboCool>0?'#71809f':'#FFE600','right',600);
  /* charge ring */
  if(G.charge){const p=chargePower();ctx.save();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.setLineDash([8,7]);
   ctx.beginPath();ctx.arc(G.charge.x,G.charge.y,G.mods.radius*(.75+.55*p),0,6.283);ctx.stroke();ctx.restore();
@@ -246,35 +806,59 @@ function drawArena(){const L=LEVELS[G.level];
   const w=t.r*2;ctx.fillStyle='rgba(255,255,255,.16)';ctx.fillRect(t.x-w/2,t.y+t.r+8,w,6);
   ctx.fillStyle=TYPES[t.type].color;ctx.fillRect(t.x-w/2,t.y+t.r+8,w*clamp(t.hp/t.max,0,1),6);
   text({circle:'C',square:'S',triangle:'T',hex:'H'}[t.type],t.x,t.y-(t.boss?26:0),t.boss?17:14,'rgba(255,255,255,.85)');
+  drawShape(WEAK[t.type],t.x+t.r+2,t.y-t.r-2,t.boss?13:10,0,.95,2);
+  if(t.guard)text('GUARD',t.x,t.y+t.r+22,11,'#A77BFF');
+  if(t.boss&&G.bossAtk.warn>0){ctx.save();ctx.strokeStyle='#FF4F79';ctx.lineWidth=5;
+   ctx.beginPath();ctx.arc(t.x,t.y,t.r+22+Math.sin(G.t*18)*5,0,6.283);ctx.stroke();ctx.restore();
+   text('⚠ INTERRUPT: '+TYPES[WEAK[t.type]].label,t.x,t.y-t.r-52,20,'#FF4F79')}
   const ex=t.r*.32,ey=-t.r*.18;ctx.fillStyle='#0d1220';
   ctx.beginPath();ctx.arc(t.x-ex,t.y+ey,Math.max(2.4,t.r*.09),0,6.283);ctx.arc(t.x+ex,t.y+ey,Math.max(2.4,t.r*.09),0,6.283);ctx.fill();
   if(t.boss){text('👑',t.x,t.y-t.r-24,26,'#FFE600');text(Math.ceil(t.hp)+' HP',t.x,t.y+22,20,'#fff')}}
  for(const s of G.shards){drawShape(s.type,s.x,s.y,s.r,s.rot,clamp(s.life,0,1),2.4);
   if(s.fused){ctx.save();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();
    ctx.arc(s.x,s.y,s.r+6,G.t*5,G.t*5+6.283);ctx.stroke();ctx.restore()}}
- for(const p of G.parts){ctx.save();ctx.globalAlpha=clamp(p.life*2,0,1);ctx.fillStyle=p.color;
+ for(const p of G.parts){if(p.life<=0)continue;ctx.save();ctx.globalAlpha=clamp(p.life*2,0,1);ctx.fillStyle=p.color;
   ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.283);ctx.fill();ctx.restore()}
  for(const f of G.floats){ctx.save();ctx.globalAlpha=clamp(f.life,0,1);text(f.text,f.x,f.y,f.size,f.color);ctx.restore()}
  if(G.level===0&&G.kills===0&&G.state==='play'){const t=G.targets[0];
   if(t)text('👆 TAP!',t.x,t.y-t.r-42+Math.sin(G.t*5)*5,26,'#FFE600')}}
 function panel(){ctx.fillStyle='rgba(6,9,18,.72)';ctx.fillRect(0,0,960,600)}
-function drawUpgrade(){panel();text('LEVEL CLEAR!  RANK '+G.rank,480,128,44,'#FFE600');
- text('Score '+G.score+' · Max chain ×'+G.maxChain+' · Fusions '+G.fusions,480,172,19,'#dbe6ff','center',600);
- text('CHOOSE YOUR BUILD',480,222,24,'#fff');
- G.offers.forEach((u,i)=>{const x=240+i*240;
-  buttons.push({...button(x,360,210,190,u.icon+' '+u.name,u.desc,['#29D9FF','#FFB43B','#A77BFF'][i]),act:'up'+i});
+function drawUpgrade(){panel();const bd=G.levelBreakdown;
+ text('LEVEL CLEAR!  RANK '+G.rank+'  ·  '+G.levelScore+' / 10000',480,96,42,'#FFE600');
+ if(bd)text('Clear '+bd.parts.clear+' + Time '+bd.parts.time+' + Chain ×'+bd.maxChain+' → '+bd.parts.chain+' + Weakness '+Math.round(bd.weakRate*100)+'% → '+bd.parts.weak+'   (S ≥ 9000)',480,138,17,'#dbe6ff','center',600);
+ text('Total score '+G.score+' · Build: CHAIN '+G.build.chain+' / PIERCE '+G.build.pierce+' / BREAK '+G.build.break,480,168,16,'#aebadb','center',600);
+ text('CHOOSE YOUR BUILD — one card per school',480,212,23,'#fff');
+ G.offers.forEach((u,i)=>{const x=240+i*240,sc=SCHOOLS[u.school];
+  text(sc.name,x,252,19,sc.color);
+  buttons.push({...button(x,360,210,190,u.icon+' '+u.name,u.desc,sc.color),act:'up'+i});
   text('['+(i+1)+']',x,478,16,'#71809f')})}
 function drawEnd(win){panel();
- text(win?'🏆 LAB CONQUERED!':'⏰ TIME UP',480,190,54,win?'#FFE600':'#FF4F79');
- text('Score '+G.score+' · Best '+Math.max(G.best,G.score)+' · Max chain ×'+G.maxChain,480,252,22,'#dbe6ff','center',600);
- text(win?'You shaped up through all 12 levels!':'Level '+(G.level+1)+' — charge bigger, chain longer.',480,292,18,'#aebadb','center',600);
- buttons.push({...button(480,378,300,62,win?'▶ PLAY AGAIN':'↻ RETRY LEVEL','','#29D9FF'),act:win?'play':'retry'});
+ text(win?'🏆 LAB CONQUERED!':'💥 LEVEL FAILED',480,150,50,win?'#FFE600':'#FF4F79');
+ if(!win){text(G.failReason,480,192,19,'#fff');text(G.failTip,480,218,15,'#aebadb','center',600);
+  const fs=G.failStats||{shapeUse:G.shapeUse,damageByShape:G.damageByShape,maxChain:G.maxChain,combos:0};
+  const totUse=Object.values(fs.shapeUse).reduce((a,b)=>a+b,0)||1;
+  const totDmg=Object.values(fs.damageByShape).reduce((a,b)=>a+b,0)||1;
+  const pct=(o,tot)=>['circle','square','triangle','hex'].map(k=>k.slice(0,4)+' '+Math.round((o[k]||0)/tot*100)+'%').join(' · ');
+  text('Shape use: '+pct(fs.shapeUse,totUse),480,244,15,'#8fa3c8','center',600);
+  text('Damage by shape: '+pct(fs.damageByShape,totDmg),480,266,15,'#8fa3c8','center',600);
+  text('Max chain x'+fs.maxChain+' · Combos '+fs.combos+' · Weak '+G.stats.weak+' · Resisted '+G.stats.resist+' · Upgrades kept: '+G.upgradesTaken.length,480,288,15,'#dbe6ff','center',600)}
+ if(win)text('Score '+G.score+' / 120000 · Best '+Math.max(G.best,G.score)+' · Build CHAIN '+G.build.chain+' / PIERCE '+G.build.pierce+' / BREAK '+G.build.break,480,252,21,'#dbe6ff','center',600);
+ if(win)text('Clear '+G.scoreParts.clear+' + Time '+G.scoreParts.time+' + Chain '+G.scoreParts.chain+' + Weakness '+G.scoreParts.weak+'  (per level 10000, S ≥ 9000)',480,278,15,'#FFE600','center',600);
+ text(win?'You shaped up through all 12 levels! 🏅 '+G.achievements.length+'/12':'Level '+(G.level+1)+' — rule: '+LEVELS[G.level].rule.name+' · AI: '+G.aiRules.map(r=>r.name).join(' + '),480,win?306:314,17,'#aebadb','center',600);
+ if(G.daily)text(win&&G.dailyResult?(G.dailyResult.accepted
+   ?'📅 LOCAL daily board #'+G.dailyResult.rank+' · best '+G.dailyResult.best+' · '+G.dailyResult.attemptsUsed+'/3 today (this device, not global)'
+   :'📅 Daily limit reached: 3/3 scored today · local best '+G.dailyResult.best+' (this run not counted)')
+  :'📅 Daily score counts only on a full 12-level clear (local board, not global)',480,win?334:340,15,'#FFB43B','center',700);
+ buttons.push({...button(win?480:330,378,300,62,win?'▶ PLAY AGAIN':'↻ RETRY (R)','same seed · upgrades kept','#29D9FF'),act:win?'play':'retry'});
+ if(!win&&G.level<11)buttons.push({...button(650,378,260,62,'NEXT LEVEL ▸','skip this level','#FFB43B'),act:'nextlevel'});
  buttons.push({...button(480,462,300,54,'TITLE','','#A77BFF'),act:'title'});
  if(win){buttons.push({...button(250,378,220,62,'∞ ENDLESS','','#FF4F79'),act:'endless'});
-  buttons.push({...button(710,378,220,62,'⧉ COPY SCORE','','#FFB43B'),act:'share'})}}
-function drawPause(){panel();text('PAUSED',480,240,48,'#fff');
- buttons.push({...button(480,340,280,60,'▶ RESUME','','#29D9FF'),act:'resume'});
- buttons.push({...button(480,424,280,54,'TITLE','','#A77BFF'),act:'title'})}
+  buttons.push({...button(710,378,220,62,'⧉ SHARE CARD','','#FFB43B'),act:'share'})}}
+function drawPause(){panel();text('PAUSED',480,220,48,'#fff');
+ if(G.autoPaused)text('Auto-paused in background — nothing was simulated. Tap RESUME when ready.',480,258,16,'#aebadb','center',600);
+ buttons.push({...button(480,308,280,60,'▶ RESUME','','#29D9FF'),act:'resume'});
+ buttons.push({...button(480,384,340,54,'✨ PARTICLES '+(G.particlesEnabled?'ON':'OFF'),'pool cap '+PARTICLE_POOL_MAX+' · F','#FFE600'),act:'particles'});
+ buttons.push({...button(480,456,280,54,'TITLE','','#A77BFF'),act:'title'})}
 /* input */
 function pos(e){const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width*960,y:(e.clientY-r.top)/r.height*600}}
 function chargePower(){return G.charge?clamp((performance.now()-G.charge.t0)/650*G.mods.charge,.25,1):0}
@@ -284,26 +868,70 @@ cv.addEventListener('pointerdown',e=>{e.preventDefault();const p=pos(e);
 cv.addEventListener('pointermove',e=>{if(G.charge){const p=pos(e);G.charge.x=p.x;G.charge.y=p.y}});
 cv.addEventListener('pointerup',e=>{if(G.state==='play'&&G.charge){const p=pos(e);burst(p.x,p.y,chargePower());G.charge=null}});
 cv.addEventListener('pointercancel',()=>G.charge=null);cv.addEventListener('pointerleave',()=>G.charge=null);cv.addEventListener('contextmenu',e=>e.preventDefault());
-function doAct(a){if(a==='play')startRun(false);else if(a==='daily')startRun(true);
+function doAct(a){if(a&&a.startsWith('sel_')){selectShape(a.slice(4));return} if(a==='play')startRun(false);else if(a==='daily')startRun(true);
+ else if(a==='board')G.state='board';
  else if(a==='title'){newGame(G.seed,G.daily)}
- else if(a==='retry')startLevel(G.level);
+ else if(a==='retry')retryLevel();
+ else if(a==='nextlevel'){if(G.level<11)startLevel(G.level+1)}
+ else if(a==='volume'){setVolume(G.volume>=1?0:G.volume+.25);playSfx('select',5)}
+ else if(a==='particles'){setParticles(!G.particlesEnabled);playSfx('select',3)}
  else if(a==='endless'){G.endless=true;G.wave=1;startLevel(10)}
- else if(a==='share'){try{navigator.clipboard.writeText('SHAPE BURST score '+G.score+' · max chain x'+G.maxChain+' · seed '+G.seed)}catch(e){}G.msg='Score copied!';G.msgT=2}
- else if(a==='resume')G.state='play';else if(a==='pause'){if(G.state==='play')G.state='pause'}
- else if(a==='mute'){G.muted=!G.muted;localStorage.setItem('sb_mute',G.muted?'1':'0')}
+ else if(a==='share'){const card=makeShareCard();
+  try{navigator.clipboard.writeText(card.text)}catch(e){}
+  try{const blob=new Blob([card.svg],{type:'image/svg+xml'});const url=URL.createObjectURL(blob);
+   const aEl=document.createElement('a');aEl.href=url;aEl.download=card.filename;aEl.click();
+   setTimeout(()=>URL.revokeObjectURL(url),4000)}catch(e){}
+  G.msg='Share card downloaded + score copied!';G.msgT=2.6}
+ else if(a==='resume')resumeGame();else if(a==='pause')pauseGame('manual')
+ else if(a==='mute')setMuted(!G.muted)
  else if(a&&a.startsWith('up'))applyUpgrade(G.offers[+a.slice(2)])}
-addEventListener('keydown',e=>{if(e.key==='m'||e.key==='M'){G.muted=!G.muted;localStorage.setItem('sb_mute',G.muted?'1':'0')}
- if(e.key==='Escape'||e.key==='p'||e.key==='P'){if(G.state==='play')G.state='pause';else if(G.state==='pause')G.state='play'}
+addEventListener('keydown',e=>{if(e.key==='m'||e.key==='M')setMuted(!G.muted)
+ if(e.key==='Escape'||e.key==='p'||e.key==='P'){if(G.state==='play')pauseGame('manual');else if(G.state==='pause')resumeGame()}
  if(G.state==='upgrade'&&['1','2','3'].includes(e.key))applyUpgrade(G.offers[+e.key-1]);
+ if(G.state==='play'&&['1','2','3','4'].includes(e.key))selectShape(['circle','square','triangle','hex'][+e.key-1]);
+ if(G.state==='play'&&(e.key==='q'||e.key==='Q'||e.key==='e'||e.key==='E')){const o=['circle','square','triangle','hex'];
+  selectShape(o[(o.indexOf(G.sel)+((e.key==='e'||e.key==='E')?1:3))%4])}
+ if(e.key==='f'||e.key==='F')setParticles(!G.particlesEnabled);
+ if(e.key==='+'||e.key==='=')setVolume(G.volume+.1);
+ if(e.key==='-'||e.key==='_')setVolume(G.volume-.1);
+ if((e.key==='r'||e.key==='R')&&G.state==='over')retryLevel();
  if(e.key===' '&&G.state==='title')startRun(false)});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&G.state==='play')G.state='pause'});
+/* Background safety: hide/blur/pagehide pauses and cancels any held charge;
+   returning stays paused behind an explicit RESUME (never auto-resume into a
+   boss warning), frame clock is reset so background time is never simulated. */
+function pauseGame(reason){if(G.state!=='play')return false;
+ G.state='pause';G.autoPaused=reason==='hidden'||reason==='blur'||reason==='pagehide';
+ G.pauseReason=reason||'manual';G.charge=null;
+ try{if(AC&&AC.suspend)AC.suspend()}catch(e){}
+ saveGame();return true}
+function resumeGame(){if(G.state!=='pause')return false;
+ G.state='play';G.autoPaused=false;G.pauseReason='';G.charge=null;
+ last=performance.now(); /* discard background elapsed time */
+ try{if(AC&&AC.resume)AC.resume()}catch(e){}
+ return true}
+function handleVisibility(hidden){if(hidden)return pauseGame('hidden');
+ last=performance.now();return G.state==='pause'} /* stay paused, await RESUME */
+document.addEventListener('visibilitychange',()=>handleVisibility(!!document.hidden));
+addEventListener('blur',()=>pauseGame('blur'));
+addEventListener('pagehide',()=>{pauseGame('pagehide');saveGame()});
+try{document.querySelectorAll('#selbar button').forEach(b=>b.addEventListener('pointerdown',ev=>{ev.preventDefault();selectShape(b.dataset.shape)}));
+ document.querySelectorAll('#topbar button').forEach(b=>b.addEventListener('pointerdown',ev=>{ev.preventDefault();doAct(b.dataset.act)}))}catch(e){}
 let last=performance.now();
-function frame(now){const dt=Math.min(.033,(now-last)/1000);last=now;update(dt);draw();requestAnimationFrame(frame)}
+function frame(now){const dt=clamp((now-last)/1000,0,.033);last=now;if(!(typeof document!=='undefined'&&document.hidden))update(dt);draw();
+ try{const bar=document.getElementById('selbar');if(bar&&bar.style)bar.style.display=(G.state==='play'&&innerWidth<760)?'flex':'none';
+  const top=document.getElementById('topbar');if(top&&top.style)top.style.display=((G.state==='play'||G.state==='pause')&&innerWidth<760)?'flex':'none';
+  document.querySelectorAll('#selbar button').forEach(b=>b.style.opacity=b.dataset.shape===G.sel?'1':'.55')}catch(e){}
+ requestAnimationFrame(frame)}
 requestAnimationFrame(frame);
 /* QA hooks + screenshot modes */
-window.__SB={get G(){return G},startRun,startLevel,burst,applyUpgrade,LEVELS,UPGRADES,
+window.__SB={get G(){return G},get W(){return W},get H(){return H},resize,GAME_VERSION,DAILY_MAX_ATTEMPTS,
+ dailyDateKey,dailySeedFor,dailyBoardKey,dailyBoard,submitDailyScore,recordDailyWin,doAct,newGame,update,AI_RULES,AI_MODULE_CONFLICTS,validateAiCombo,composeAiModules,PARTICLE_POOL_MAX,spawnParts,setParticles,particleStats,SFX_EVENTS,playSfx,
+ startRun,startLevel,burst,applyUpgrade,replayAi,directorLevelConfig,aiFingerprint,pauseGame,resumeGame,handleVisibility,loadSave,saveGame,migrateSave,validateSave,defaultSave,SAVE_KEY,SAVE_BACKUP_KEY,SAVE_TMP_KEY,SAVE_SCHEMA,get SAVE(){return SAVE},get SAVE_RECOVERY(){return SAVE_RECOVERY},setMuted,LEVELS,UPGRADES,SCHOOLS,SCORE_RULES,scoreLevel,WEAK,BEATS,COUNTER,COMBOS,CHALLENGE_TEMPLATES,ACHIEVEMENTS,retryLevel,fail,setVolume,makeShareCard,shareCardText,unlockAch,select:t=>{G.selCool=0;return selectShape(t)},directorEvaluate,
  state:()=>({state:G.state,level:G.level,score:G.score,targets:G.targets.length,shards:G.shards.length,
-  chain:G.chain,maxChain:G.maxChain,time:G.time,kills:G.kills,fusions:G.fusions,rank:G.rank})};
+  chain:G.chain,maxChain:G.maxChain,time:G.time,kills:G.kills,fusions:G.fusions,rank:G.rank,sel:G.sel,energy:G.energy,lives:G.lives,ai:G.aiRules.map(r=>r.id),directorLog:G.directorLog,directorNext:G.directorNext,comboCool:G.comboCool,stats:{...G.stats},build:{...G.build},upgradesTaken:[...G.upgradesTaken],levelBreakdown:G.levelBreakdown,scoreParts:{...G.scoreParts},offers:G.offers.map(u=>({id:u.id,school:u.school})),rule:G.curLevel?G.curLevel.rule.id:null,
+  template:G.directorTemplate?G.directorTemplate.id:null,achievements:[...G.achievements],
+  newAchievements:[...G.newAchievements],volume:G.volume,failStats:G.failStats,combosSeen:[...G.combosSeen],
+  daily:G.daily,seed:G.seed,runTime:G.runTime,autoPaused:!!G.autoPaused,pauseReason:G.pauseReason||'',saveRecovery:{...SAVE_RECOVERY},dailyResult:G.dailyResult,version:GAME_VERSION,particles:particleStats(),sfxCounts:{...G.sfxCounts},aiCombo:G.aiCombo})};
 const shot=qs.get('shot');
 if(shot&&shot!=='title'){startRun(qs.get('daily')==='1');
  if(shot==='boss')startLevel(6);if(shot==='final')startLevel(11);if(shot==='upgrade'){G.targets=[];checkClear()}
