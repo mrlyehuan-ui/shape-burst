@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>SHAPE BURST — Geometry Lab</title>
+<style>
+html,body{margin:0;height:100%;background:#0a0e1a;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 120% at 50% 0%,#16203d 0%,#0a0e1a 60%)}
+canvas{display:block;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.55),0 0 0 1px rgba(120,160,255,.18);cursor:pointer}
+</style></head><body><div id="wrap"><canvas id="c"></canvas></div>
+<script>
+'use strict';
+/* SHAPE BURST — Geometry Lab (itch Jam6, SHAPE UP)
+   Spec V1.0: tap/hold burst, radius 90, chain interval .35s, max 4 layers,
+   decay 100/80/60/40. Circle 6/10 bounce, Square 4/16 armor-break,
+   Triangle 3/22 pierce, Hex 8/8 chain. 12 levels, bosses 7/10/12 HP 500/750/1200.
+   Timer 60s / boss 120s, rank C/B/A/S. Daily seed. Zero external assets. */
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W=960,H=600,DPR=1;
+function resize(){const a=Math.min(innerWidth/960,innerHeight/600);W=Math.max(320,Math.floor(960*a));H=Math.max(200,Math.floor(600*a));
+ DPR=Math.min(2,devicePixelRatio||1);cv.width=W*DPR;cv.height=H*DPR;cv.style.width=W+'px';cv.style.height=H+'px';}
+addEventListener('resize',resize);resize();
+const SX=()=>W/960, SY=()=>H/600;
+/* seeded RNG */
+function mulberry(seed){let t=seed>>>0;return()=>{t+=0x6D2B79F5;let r=Math.imul(t^t>>>15,1|t);r^=r+Math.imul(r^r>>>7,61|r);return((r^r>>>14)>>>0)/4294967296}}
+let rng=mulberry(12345);
+const R=(a,b)=>a+rng()*(b-a), RI=(a,b)=>Math.floor(R(a,b+1)), pick=a=>a[Math.floor(rng()*a.length)];
+const clamp=(v,a,b)=>v<a?a:v>b?b:v, dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const TYPES={
+ circle:{color:'#29D9FF',split:6,dmg:10,label:'BOUNCE',sides:0,wave:'sine'},
+ square:{color:'#FFB43B',split:4,dmg:16,label:'BREAK',sides:4,wave:'triangle'},
+ triangle:{color:'#FF4F79',split:3,dmg:22,label:'PIERCE',sides:3,wave:'sawtooth'},
+ hex:{color:'#A77BFF',split:8,dmg:8,label:'CHAIN',sides:6,wave:'square'}};
+const DECAY=[1,.8,.6,.4];
+const LEVELS=[
+ {name:'First Burst',types:['circle'],n:3,hp:26,tip:'TAP a shape. It BURSTS into shards!'},
+ {name:'Bounce Lab',types:['circle','circle','triangle'],n:5,hp:78,tip:'Circles bounce. Triangles pierce!'},
+ {name:'Armor Lesson',types:['square','circle','triangle'],n:6,hp:105,armor:8,tip:'Squares are armored. Break them with squares!'},
+ {name:'Crossfire',types:['circle','triangle','hex'],n:8,hp:128,tip:'Hexagons chain-split. Start a cascade!'},
+ {name:'Fusion Test',types:['circle','square','triangle','hex'],n:9,hp:148,armor:8,tip:'Different shards collide = FUSION!'},
+ {name:'Pressure Room',types:['hex','triangle','square','circle'],n:11,hp:172,armor:12,tip:'Hold to charge a bigger burst.'},
+ {name:'BOSS: Cube Brute',boss:'square',hp:500,tip:'Armored boss! Feed it square + triangle shards.'},
+ {name:'Low Gravity',types:['circle','hex','triangle'],n:11,hp:190,grav:.25,tip:'Low gravity. Shards fly far.'},
+ {name:'Crosswind',types:['square','hex','circle','triangle'],n:12,hp:215,armor:12,wind:60,tip:'Crosswind pushes every shard.'},
+ {name:'BOSS: Hex Core',boss:'hex',hp:750,tip:'It splits when hurt. Chain it down!'},
+ {name:'Meltdown',types:['circle','square','triangle','hex'],n:14,hp:245,armor:16,grav:.7,wind:-50,tip:'Everything at once. Build the chain.'},
+ {name:'FINAL: Shape King',boss:'king',hp:1200,tip:'It changes shape. Match its weakness!'}];
+const UPGRADES=[
+ {id:'split',name:'Extra Shard',desc:'+1 shard on every split',icon:'✦'},
+ {id:'dmg',name:'Sharp Edges',desc:'+20% shard damage',icon:'▲'},
+ {id:'radius',name:'Wide Burst',desc:'+18 burst radius',icon:'◎'},
+ {id:'decay',name:'Long Chain',desc:'Chain decay is gentler',icon:'∞'},
+ {id:'charge',name:'Fast Charge',desc:'Charge 40% faster',icon:'⚡'},
+ {id:'time',name:'Extra Time',desc:'+10s on every level',icon:'◷'},
+ {id:'score',name:'Style Points',desc:'+50% score',icon:'★'},
+ {id:'hex',name:'Hex Cascade',desc:'Hex spawns +1 mini shard',icon:'⬡'},
+ {id:'pierce',name:'Deep Pierce',desc:'Triangles pierce +1 target',icon:'➤'},
+ {id:'bounce',name:'Super Bounce',desc:'Circles bounce +1 time',icon:'●'},
+ {id:'fusion',name:'Fusion Core',desc:'Fusion damage +60%',icon:'⬢'},
+ {id:'burst',name:'Heavy Tap',desc:'Tap burst +35% damage',icon:'✸'}];
+let G=null;
+function newMods(){return{split:0,dmg:1,radius:90,decay:0,charge:1,time:0,score:1,hex:0,pierce:0,bounce:0,fusion:1,burst:1}}
+function newGame(seed,daily){rng=mulberry(seed);G={state:'title',seed,daily:!!daily,level:0,score:0,best:+(localStorage.getItem('sb_best')||0),
+ mods:newMods(),targets:[],shards:[],parts:[],floats:[],rings:[],chain:0,chainT:0,maxChain:0,time:60,shake:0,flash:0,
+ charge:null,fuseCool:0,endless:false,wave:0,offers:[],rank:'',levelScore:0,kills:0,fusions:0,muted:localStorage.getItem('sb_mute')==='1',t:0,msg:'',msgT:0,spawnT:0};
+ return G}
+newGame(20261227,false);
+const qs=new URLSearchParams(location.search);
+function startRun(daily){const d=new Date();const seed=daily?d.getFullYear()*10000+(d.getMonth()+1)*100+d.getDate():(+qs.get('seed')||RI(1,99999999));
+ newGame(seed,daily);startLevel(0)}
+function startLevel(i){G.level=i;const L=LEVELS[i];G.targets=[];G.shards=[];G.parts=[];G.floats=[];G.rings=[];
+ G.chain=0;G.maxChain=0;G.levelScore=0;G.state='play';G.time=(L.boss?120:60)+G.mods.time;G.spawnT=4;G.msg=L.tip;G.msgT=4.5;
+ if(L.boss){spawnTarget(L.boss==='king'?'hex':L.boss,480,240,L.boss==='king'?86:78,L.hp,true);
+   for(let k=0;k<3;k++)spawnTarget(pick(['circle','triangle','square','hex']),R(120,840),R(110,480),30,40,false);}
+ else for(let k=0;k<L.n;k++){const ty=L.types[k%L.types.length];
+   spawnTarget(ty,R(110,850),R(120,480),k===0&&i===0?54:R(28,42),L.hp*(0.85+rng()*0.4)*(G.endless?1+G.wave*.3:1),false,L.armor&&ty==='square'?L.armor:0);}
+ if(i===0&&G.targets[0]){G.targets[0].x=480;G.targets[0].y=290;G.targets[0].vx=0;G.targets[0].vy=0}}
+function spawnTarget(type,x,y,r,hp,boss,armor){const a=rng()*6.283,sp=boss?26:R(18,52);
+ G.targets.push({type,x,y,r,hp,max:hp,boss:!!boss,armor:armor||(boss&&type==='square'?14:0),vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
+ rot:rng()*6.283,vr:R(-.7,.7),hitT:0,phase:0,king:type==='hex'&&boss&&LEVELS[G.level].boss==='king',weakT:0});}
+/* audio: pentatonic synth, errors never block play */
+let AC=null;function tone(type,chain){if(G.muted)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const scale=[261.63,293.66,329.63,392,440,523.25,587.33,659.25,783.99,880];
+ const f=scale[clamp(chain,0,9)],o=AC.createOscillator(),g=AC.createGain();
+ o.type=TYPES[type]?TYPES[type].wave:'sine';o.frequency.value=f;
+ g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.22);
+ o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+.24)}catch(e){}}
+function burst(x,y,power){power=power||1;const rad=G.mods.radius*(0.75+0.55*power);
+ G.rings.push({x,y,r:8,max:rad,t:0,color:'#ffffff'});G.shake=Math.min(7,2+power*3);G.flash=.12;
+ let hitAny=false;
+ for(const t of[...G.targets]){const d=Math.hypot(t.x-x,t.y-y);
+  if(d<rad+t.r){hitAny=true;damageTarget(t,(12+17*power)*G.mods.burst*(1-d/(rad+t.r)*.45),0,'burst',x,y)}}
+ if(!hitAny)addFloat(x,y,'MISS','#8fa3c8',17);
+ tone('circle',G.chain);setTimeout(()=>tone('triangle',G.chain+2),70);setTimeout(()=>tone('hex',G.chain+4),140)}
+function damageTarget(t,dmg,layer,src,sx,sy){if(t.hp<=0)return;
+ let eff=dmg*(t.boss?(src==='burst'?.45:.62):1)*(G.chain>25?Math.max(.35,1-(G.chain-25)*.012):1);const armored=t.armor>0;
+ if(armored){if(src==='square'){eff=dmg*1.5;t.armor=Math.max(0,t.armor-6);addFloat(t.x,t.y-t.r-8,'BREAK!','#FFB43B',16)}
+  else if(src==='triangle')eff=dmg*.75;else eff=dmg*.35}
+ t.hp-=eff;t.hitT=.14;G.chain++;G.chainT=.35;G.maxChain=Math.max(G.maxChain,G.chain);
+ const pts=Math.round(eff*(1+Math.min(G.chain,30)*.06)*G.mods.score);G.score+=pts;G.levelScore+=pts;
+ addFloat(t.x+R(-14,14),t.y-t.r-4,'+'+pts,TYPES[t.type].color,15+Math.min(10,G.chain));
+ spawnParts(t.x,t.y,TYPES[t.type].color,armored&&src!=='square'?4:9);
+ tone(t.type,G.chain);
+ if(t.king&&t.hp>0){t.weakT+=1;if(t.weakT>=7){t.weakT=0;const order=['circle','square','triangle','hex'];
+   t.type=order[(order.indexOf(t.type)+1)%4];t.armor=t.type==='square'?16:0;addFloat(t.x,t.y-100,'SHAPE SHIFT!','#fff',24);G.msg='The King shifted! New weakness: '+TYPES[t.type].label;G.msgT=2.6}}
+ if(t.boss&&t.hp>0){const ph=t.hp/t.max<.33?2:t.hp/t.max<.66?1:0;
+  if(ph>t.phase){t.phase=ph;t.vx*=1.5;t.vy*=1.5;addFloat(t.x,t.y-100,'ENRAGED!','#FF4F79',26);G.shake=8}}
+ if(t.hp<=0)killTarget(t,layer,sx,sy);
+ if(G.level===0&&G.kills===1){G.msg='Shards hurt other shapes. Chain them!';G.msgT=3}
+ if(G.level===1&&G.kills===4){G.msg='Hold to CHARGE a bigger burst!';G.msgT=3}
+ if(G.level===4&&G.fusions===1){G.msg='FUSION! Different shards = stronger shard.';G.msgT=3}}
+function killTarget(t,layer,sx,sy){t.hp=0;G.kills++;G.targets=G.targets.filter(o=>o!==t);
+ const T=TYPES[t.type],n=Math.min(12,T.split+G.mods.split+(t.boss?4:0));
+ G.rings.push({x:t.x,y:t.y,r:10,max:t.r*2.6,t:0,color:T.color});spawnParts(t.x,t.y,T.color,t.boss?60:26);
+ addFloat(t.x,t.y,(t.boss?'BOSS DOWN! ':'BURST!'),'#fff',t.boss?34:20);if(t.boss)[0,2,4,7,9].forEach((n,i)=>setTimeout(()=>tone('hex',n),i*90));
+ if(layer<3)for(let i=0;i<n;i++){const a=(i/n)*6.283+R(-.25,.25),sp=R(190,380);
+  G.shards.push({type:t.type,x:t.x,y:t.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,r:t.boss?13:10,
+   dmg:T.dmg*G.mods.dmg,layer:layer+1,life:2.6,rot:rng()*6.283,bounces:t.type==='circle'?2+G.mods.bounce:0,
+   pierce:t.type==='triangle'?1+G.mods.pierce:0,fused:false,hitSet:new Set(),cool:0})}
+ if(G.shards.length>64)G.shards.splice(0,G.shards.length-64);
+ checkClear()}
+function spawnParts(x,y,color,n){for(let i=0;i<n;i++){const a=rng()*6.283,sp=R(40,300);
+ G.parts.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,life:R(.25,.7),color,r:R(1.5,4)})}
+ if(G.parts.length>420)G.parts.splice(0,G.parts.length-420)}
+function addFloat(x,y,text,color,size){G.floats.push({x,y,text,color,size,life:1})}
+function checkClear(){if(G.state!=='play'||G.targets.length)return;
+ const L=LEVELS[G.level],frac=G.time/(L.boss?120:60);
+ G.rank=frac>.72&&G.maxChain>=12?'S':frac>.5?'A':frac>.28?'B':'C';
+ const bonus=Math.round(G.time*12*G.mods.score);G.score+=bonus;G.levelScore+=bonus;
+ if(G.level>=11&&!G.endless){G.state='win';saveBest();return}
+ G.offers=[];const pool=[...UPGRADES];
+ for(let i=0;i<3;i++)G.offers.push(pool.splice(Math.floor(rng()*pool.length),1)[0]);
+ G.state='upgrade'}
+function applyUpgrade(u){const m=G.mods;
+ if(u.id==='split')m.split++;else if(u.id==='dmg')m.dmg*=1.2;else if(u.id==='radius')m.radius+=18;
+ else if(u.id==='decay')m.decay=Math.min(.18,m.decay+.09);else if(u.id==='charge')m.charge*=1.4;
+ else if(u.id==='time')m.time+=10;else if(u.id==='score')m.score*=1.5;else if(u.id==='hex')m.hex++;
+ else if(u.id==='pierce')m.pierce++;else if(u.id==='bounce')m.bounce++;
+ else if(u.id==='fusion')m.fusion*=1.6;else if(u.id==='burst')m.burst*=1.35;
+ tone('hex',6);if(G.endless){G.wave++;startLevel(10)}else startLevel(G.level+1)}
+function saveBest(){if(G.score>G.best){G.best=G.score;localStorage.setItem('sb_best',String(G.best))}}
+function update(dt){G.t+=dt;if(G.msgT>0)G.msgT-=dt;G.shake=Math.max(0,G.shake-dt*26);G.flash=Math.max(0,G.flash-dt);
+ for(const p of G.parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.92;p.vy*=.92;p.life-=dt}
+ G.parts=G.parts.filter(p=>p.life>0);
+ for(const f of G.floats){f.y-=42*dt;f.life-=dt*.8}G.floats=G.floats.filter(f=>f.life>0);
+ for(const r of G.rings){r.t+=dt*2.6;r.r=r.max*(1-Math.pow(1-Math.min(1,r.t),3))}G.rings=G.rings.filter(r=>r.t<1);
+ if(G.state!=='play')return;
+ G.time-=dt;G.fuseCool=Math.max(0,G.fuseCool-dt);if(G.chainT>0){G.chainT-=dt;if(G.chainT<=0)G.chain=0}
+ if(G.time<=0){G.time=0;G.state='over';saveBest();return}
+ const L=LEVELS[G.level],grav=(L.grav==null?1:L.grav)*130,wind=L.wind||0;
+ /* boss adds */
+ if(L.boss){G.spawnT-=dt;if(G.spawnT<=0&&G.targets.length<6){G.spawnT=6;
+   spawnTarget(pick(['circle','triangle','square','hex']),R(100,860),90,28,42,false);
+   addFloat(480,86,'Reinforcements!','#8fa3c8',16)}}
+ for(const t of G.targets){t.x+=t.vx*dt;t.y+=t.vy*dt;t.rot+=t.vr*dt;t.hitT=Math.max(0,t.hitT-dt);
+  if(t.x<t.r+14){t.x=t.r+14;t.vx=Math.abs(t.vx)}if(t.x>946-t.r){t.x=946-t.r;t.vx=-Math.abs(t.vx)}
+  if(t.y<t.r+64){t.y=t.r+64;t.vy=Math.abs(t.vy)}if(t.y>586-t.r){t.y=586-t.r;t.vy=-Math.abs(t.vy)}}
+ /* shards */
+ for(const s of G.shards){s.life-=dt;s.cool-=dt;s.vy+=grav*dt*.55;s.vx+=wind*dt;
+  s.x+=s.vx*dt;s.y+=s.vy*dt;s.rot+=dt*7;
+  if(s.x<16){s.x=16;s.vx=Math.abs(s.vx)*.9}if(s.x>944){s.x=944;s.vx=-Math.abs(s.vx)*.9}
+  if(s.y<66){s.y=66;s.vy=Math.abs(s.vy)*.9}if(s.y>584){s.y=584;s.vy=-Math.abs(s.vy)*.82}
+  for(const t of[...G.targets]){if(s.life<=0)break;if(s.hitSet.has(t))continue;
+   if(Math.hypot(s.x-t.x,s.y-t.y)<s.r+t.r){s.hitSet.add(t);
+    const decay=Math.min(1,DECAY[clamp(s.layer-1,0,3)]+G.mods.decay*(s.layer-1));
+    damageTarget(t,s.dmg*decay,s.layer,s.type,s.x,s.y);
+    if(s.type==='hex'&&s.layer<3&&G.shards.length<64){for(let i=0;i<2+G.mods.hex;i++){const a=rng()*6.283;
+      G.shards.push({type:'hex',x:s.x,y:s.y,vx:Math.cos(a)*260,vy:Math.sin(a)*260,r:7,dmg:8*G.mods.dmg,
+       layer:s.layer+1,life:1.6,rot:0,bounces:0,pierce:0,fused:false,hitSet:new Set(),cool:.1})}}
+    if(s.type==='circle'&&s.bounces>0){s.bounces--;const a=Math.atan2(s.y-t.y,s.x-t.x);
+      s.vx=Math.cos(a)*330;s.vy=Math.sin(a)*330;s.hitSet.clear()}
+    else if(s.type==='triangle'&&s.pierce>0){s.pierce--}
+    else s.life=0}}}
+ G.shards=G.shards.filter(s=>s.life>0);
+ /* fusion: different-type shards collide */
+ outer:for(let i=0;i<G.shards.length;i++)for(let j=i+1;j<G.shards.length;j++){
+  const a=G.shards[i],b=G.shards[j];
+  if(G.fuseCool<=0&&a.type!==b.type&&!a.fused&&!b.fused&&a.cool<=0&&b.cool<=0&&Math.hypot(a.vx-b.vx,a.vy-b.vy)>150&&Math.hypot(a.x-b.x,a.y-b.y)<a.r+b.r){
+   a.fused=true;a.r=16;a.dmg=(a.dmg+b.dmg)*.85*G.mods.fusion;a.vx=(a.vx+b.vx)*.75;a.vy=(a.vy+b.vy)*.75;
+   G.fuseCool=.7;a.life=Math.max(a.life,2.2);a.hitSet.clear();b.life=0;G.fusions++;
+   addFloat(a.x,a.y-22,'FUSION!','#fff',19);spawnParts(a.x,a.y,'#ffffff',16);tone('hex',8);break outer}}
+ G.shards=G.shards.filter(s=>s.life>0);
+ if(!G.targets.length)checkClear()}
+/* drawing */
+function shapePath(type,x,y,r,rot){ctx.beginPath();
+ if(type==='circle'){ctx.arc(x,y,r,0,6.283);return}
+ const n=TYPES[type].sides;for(let i=0;i<n;i++){const a=rot+i/n*6.283-1.57;
+  const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;i?ctx.lineTo(px,py):ctx.moveTo(px,py)}ctx.closePath()}
+function drawShape(type,x,y,r,rot,alpha,line){const c=TYPES[type].color;ctx.save();ctx.globalAlpha=alpha==null?1:alpha;
+ ctx.shadowColor=c;ctx.shadowBlur=r>20?16:7;shapePath(type,x,y,r,rot);
+ ctx.fillStyle=c+'33';ctx.fill();ctx.lineWidth=line||3.5;ctx.strokeStyle=c;ctx.stroke();
+ ctx.shadowBlur=0;shapePath(type,x,y,r*.55,rot+.5);ctx.globalAlpha*=.75;ctx.lineWidth=1.6;ctx.stroke();ctx.restore()}
+function text(s,x,y,size,color,align,weight){ctx.fillStyle=color||'#fff';ctx.font=(weight||800)+' '+size+'px system-ui,sans-serif';
+ ctx.textAlign=align||'center';ctx.textBaseline='middle';ctx.fillText(s,x,y)}
+function button(x,y,w,h,label,sub,color){ctx.save();ctx.shadowColor=color;ctx.shadowBlur=16;
+ ctx.fillStyle='rgba(18,26,48,.92)';ctx.strokeStyle=color;ctx.lineWidth=2.5;
+ ctx.beginPath();ctx.roundRect(x-w/2,y-h/2,w,h,14);ctx.fill();ctx.stroke();ctx.restore();
+ text(label,x,y-(sub?11:0),24,'#fff');if(sub)text(sub,x,y+19,14,'#aebadb','center',600);
+ return{x:x-w/2,y:y-h/2,w,h}}
+let buttons=[];
+function draw(){ctx.setTransform(DPR*SX(),0,0,DPR*SY(),0,0);
+ ctx.fillStyle='#101522';ctx.fillRect(0,0,960,600);
+ ctx.strokeStyle='rgba(90,120,200,.07)';ctx.lineWidth=1;
+ for(let x=0;x<=960;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,600);ctx.stroke()}
+ for(let y=0;y<=600;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(960,y);ctx.stroke()}
+ ctx.save();if(G.shake>0)ctx.translate(R(-G.shake,G.shake),R(-G.shake,G.shake));
+ buttons=[];
+ if(G.state==='title')drawTitle();else{drawArena();
+  if(G.state==='upgrade')drawUpgrade();
+  if(G.state==='over')drawEnd(false);
+  if(G.state==='win')drawEnd(true);
+  if(G.state==='pause')drawPause()}
+ ctx.restore();
+ if(G.flash>0){ctx.fillStyle='rgba(255,255,255,'+(G.flash*.7)+')';ctx.fillRect(0,0,960,600)}}
+function drawTitle(){const types=['circle','square','triangle','hex'];
+ types.forEach((ty,i)=>{const x=300+i*120,y=150+Math.sin(G.t*2+i)*12;drawShape(ty,x,y,34,G.t*(i%2?-.8:.8));
+  text(TYPES[ty].label,x,y+58,14,TYPES[ty].color)});
+ text('SHAPE BURST',480,268,72,'#fff');text('GEOMETRY LAB · tap shapes · chain the burst · shape up!',480,318,19,'#aebadb','center',600);
+ buttons.push({...button(480,392,300,64,'▶  PLAY','12 levels · 3 bosses','#29D9FF'),act:'play'});
+ buttons.push({...button(480,474,300,56,'DAILY SEED','same lab for everyone today','#A77BFF'),act:'daily'});
+ text('Hold to charge a bigger burst · Best '+G.best+(G.muted?' · 🔇 M':' · 🔊 M'),480,540,15,'#71809f','center',600)}
+function drawArena(){const L=LEVELS[G.level];
+ ctx.save();ctx.strokeStyle='rgba(120,160,255,.05)';ctx.lineWidth=2;
+ [110,180,250].forEach((r,i)=>{ctx.beginPath();ctx.arc(480,330,r,G.t*(i%2?-.05:.05),G.t*(i%2?-.05:.05)+4.2);ctx.stroke()});ctx.restore();
+ /* HUD */
+ ctx.fillStyle='rgba(10,14,26,.88)';ctx.fillRect(0,0,960,54);
+ text('LV '+(G.level+1)+'  '+L.name,18,27,19,'#fff','left');
+ text('SCORE '+G.score,480,27,21,'#FFE600');
+ text('⏱ '+Math.ceil(G.time)+'s',700,27,20,G.time<10?'#FF4F79':'#fff');
+ text('TARGETS '+G.targets.length,852,27,17,'#aebadb','right');
+  buttons.push({x:866,y:6,w:40,h:42,act:'pause'});text('⏸',886,27,20,'#fff');
+  buttons.push({x:912,y:6,w:40,h:42,act:'mute'});text(G.muted?'🔇':'🔊',932,27,18,'#fff');
+ if(G.chain>1)text('CHAIN ×'+G.chain,480,82,30,'#fff');
+ if(G.msgT>0)text(G.msg,480,566,18,'#dbe6ff');
+ /* charge ring */
+ if(G.charge){const p=chargePower();ctx.save();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.setLineDash([8,7]);
+  ctx.beginPath();ctx.arc(G.charge.x,G.charge.y,G.mods.radius*(.75+.55*p),0,6.283);ctx.stroke();ctx.restore();
+  text(p>=1?'MAX!':'CHARGING…',G.charge.x,G.charge.y-70,17,'#FFE600')}
+ for(const r of G.rings){ctx.save();ctx.globalAlpha=1-r.t;ctx.strokeStyle=r.color;ctx.lineWidth=4*(1-r.t)+1;
+  ctx.beginPath();ctx.arc(r.x,r.y,r.r,0,6.283);ctx.stroke();ctx.restore()}
+ for(const t of G.targets){const pulse=t.boss?1+Math.sin(G.t*4)*.03:1;
+  drawShape(t.type,t.x,t.y,t.r*pulse*(t.hitT>0?1.12:1),t.rot,1,t.boss?6:3.5);
+  if(t.armor>0){ctx.save();ctx.strokeStyle='#FFB43B';ctx.lineWidth=3;ctx.setLineDash([7,6]);
+   ctx.beginPath();ctx.arc(t.x,t.y,t.r+9,G.t,G.t+6.283);ctx.stroke();ctx.restore();
+   text('🛡',t.x,t.y-t.r-20,16,'#FFB43B')}
+  /* hp bar */
+  const w=t.r*2;ctx.fillStyle='rgba(255,255,255,.16)';ctx.fillRect(t.x-w/2,t.y+t.r+8,w,6);
+  ctx.fillStyle=TYPES[t.type].color;ctx.fillRect(t.x-w/2,t.y+t.r+8,w*clamp(t.hp/t.max,0,1),6);
+  text({circle:'C',square:'S',triangle:'T',hex:'H'}[t.type],t.x,t.y-(t.boss?26:0),t.boss?17:14,'rgba(255,255,255,.85)');
+  const ex=t.r*.32,ey=-t.r*.18;ctx.fillStyle='#0d1220';
+  ctx.beginPath();ctx.arc(t.x-ex,t.y+ey,Math.max(2.4,t.r*.09),0,6.283);ctx.arc(t.x+ex,t.y+ey,Math.max(2.4,t.r*.09),0,6.283);ctx.fill();
+  if(t.boss){text('👑',t.x,t.y-t.r-24,26,'#FFE600');text(Math.ceil(t.hp)+' HP',t.x,t.y+22,20,'#fff')}}
+ for(const s of G.shards){drawShape(s.type,s.x,s.y,s.r,s.rot,clamp(s.life,0,1),2.4);
+  if(s.fused){ctx.save();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();
+   ctx.arc(s.x,s.y,s.r+6,G.t*5,G.t*5+6.283);ctx.stroke();ctx.restore()}}
+ for(const p of G.parts){ctx.save();ctx.globalAlpha=clamp(p.life*2,0,1);ctx.fillStyle=p.color;
+  ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.283);ctx.fill();ctx.restore()}
+ for(const f of G.floats){ctx.save();ctx.globalAlpha=clamp(f.life,0,1);text(f.text,f.x,f.y,f.size,f.color);ctx.restore()}
+ if(G.level===0&&G.kills===0&&G.state==='play'){const t=G.targets[0];
+  if(t)text('👆 TAP!',t.x,t.y-t.r-42+Math.sin(G.t*5)*5,26,'#FFE600')}}
+function panel(){ctx.fillStyle='rgba(6,9,18,.72)';ctx.fillRect(0,0,960,600)}
+function drawUpgrade(){panel();text('LEVEL CLEAR!  RANK '+G.rank,480,128,44,'#FFE600');
+ text('Score '+G.score+' · Max chain ×'+G.maxChain+' · Fusions '+G.fusions,480,172,19,'#dbe6ff','center',600);
+ text('CHOOSE YOUR BUILD',480,222,24,'#fff');
+ G.offers.forEach((u,i)=>{const x=240+i*240;
+  buttons.push({...button(x,360,210,190,u.icon+' '+u.name,u.desc,['#29D9FF','#FFB43B','#A77BFF'][i]),act:'up'+i});
+  text('['+(i+1)+']',x,478,16,'#71809f')})}
+function drawEnd(win){panel();
+ text(win?'🏆 LAB CONQUERED!':'⏰ TIME UP',480,190,54,win?'#FFE600':'#FF4F79');
+ text('Score '+G.score+' · Best '+Math.max(G.best,G.score)+' · Max chain ×'+G.maxChain,480,252,22,'#dbe6ff','center',600);
+ text(win?'You shaped up through all 12 levels!':'Level '+(G.level+1)+' — charge bigger, chain longer.',480,292,18,'#aebadb','center',600);
+ buttons.push({...button(480,378,300,62,win?'▶ PLAY AGAIN':'↻ RETRY LEVEL','','#29D9FF'),act:win?'play':'retry'});
+ buttons.push({...button(480,462,300,54,'TITLE','','#A77BFF'),act:'title'});
+ if(win){buttons.push({...button(250,378,220,62,'∞ ENDLESS','','#FF4F79'),act:'endless'});
+  buttons.push({...button(710,378,220,62,'⧉ COPY SCORE','','#FFB43B'),act:'share'})}}
+function drawPause(){panel();text('PAUSED',480,240,48,'#fff');
+ buttons.push({...button(480,340,280,60,'▶ RESUME','','#29D9FF'),act:'resume'});
+ buttons.push({...button(480,424,280,54,'TITLE','','#A77BFF'),act:'title'})}
+/* input */
+function pos(e){const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width*960,y:(e.clientY-r.top)/r.height*600}}
+function chargePower(){return G.charge?clamp((performance.now()-G.charge.t0)/650*G.mods.charge,.25,1):0}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();const p=pos(e);
+ for(const b of buttons)if(p.x>b.x&&p.x<b.x+b.w&&p.y>b.y&&p.y<b.y+b.h){doAct(b.act);return}
+ if(G.state==='play')G.charge={x:p.x,y:p.y,t0:performance.now()}});
+cv.addEventListener('pointermove',e=>{if(G.charge){const p=pos(e);G.charge.x=p.x;G.charge.y=p.y}});
+cv.addEventListener('pointerup',e=>{if(G.state==='play'&&G.charge){const p=pos(e);burst(p.x,p.y,chargePower());G.charge=null}});
+cv.addEventListener('pointercancel',()=>G.charge=null);cv.addEventListener('pointerleave',()=>G.charge=null);cv.addEventListener('contextmenu',e=>e.preventDefault());
+function doAct(a){if(a==='play')startRun(false);else if(a==='daily')startRun(true);
+ else if(a==='title'){newGame(G.seed,G.daily)}
+ else if(a==='retry')startLevel(G.level);
+ else if(a==='endless'){G.endless=true;G.wave=1;startLevel(10)}
+ else if(a==='share'){try{navigator.clipboard.writeText('SHAPE BURST score '+G.score+' · max chain x'+G.maxChain+' · seed '+G.seed)}catch(e){}G.msg='Score copied!';G.msgT=2}
+ else if(a==='resume')G.state='play';else if(a==='pause'){if(G.state==='play')G.state='pause'}
+ else if(a==='mute'){G.muted=!G.muted;localStorage.setItem('sb_mute',G.muted?'1':'0')}
+ else if(a&&a.startsWith('up'))applyUpgrade(G.offers[+a.slice(2)])}
+addEventListener('keydown',e=>{if(e.key==='m'||e.key==='M'){G.muted=!G.muted;localStorage.setItem('sb_mute',G.muted?'1':'0')}
+ if(e.key==='Escape'||e.key==='p'||e.key==='P'){if(G.state==='play')G.state='pause';else if(G.state==='pause')G.state='play'}
+ if(G.state==='upgrade'&&['1','2','3'].includes(e.key))applyUpgrade(G.offers[+e.key-1]);
+ if(e.key===' '&&G.state==='title')startRun(false)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&G.state==='play')G.state='pause'});
+let last=performance.now();
+function frame(now){const dt=Math.min(.033,(now-last)/1000);last=now;update(dt);draw();requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+/* QA hooks + screenshot modes */
+window.__SB={get G(){return G},startRun,startLevel,burst,applyUpgrade,LEVELS,UPGRADES,
+ state:()=>({state:G.state,level:G.level,score:G.score,targets:G.targets.length,shards:G.shards.length,
+  chain:G.chain,maxChain:G.maxChain,time:G.time,kills:G.kills,fusions:G.fusions,rank:G.rank})};
+const shot=qs.get('shot');
+if(shot&&shot!=='title'){startRun(qs.get('daily')==='1');
+ if(shot==='boss')startLevel(6);if(shot==='final')startLevel(11);if(shot==='upgrade'){G.targets=[];checkClear()}
+ if(shot==='play'||shot==='boss'||shot==='final'){const t=G.targets[0];
+  burst(t.x,t.y,1)}}
+</script></body></html>
